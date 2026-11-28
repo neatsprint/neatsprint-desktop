@@ -3,7 +3,28 @@
 NeatSprint desktop agent — the primary work surface for tracking time and capturing
 privacy-controlled screenshots.
 
-> **Status**: planned for milestone **M3**. This repository contains scaffold notes only.
+> **Status**: in development for milestone **M3** (ADR-019, ADR-020). The scaffold lands with
+> `M3-T22`; this repository currently holds the plan, licence and automation config.
+
+## Setup (Windows first)
+
+Toolchain baseline:
+
+| Component | Version |
+| :--- | :--- |
+| Rust | stable `x86_64-pc-windows-msvc` (+ `rustfmt`, `clippy`) |
+| Visual Studio Build Tools 2022 | MSVC v143 workload + Windows 11 SDK |
+| Node.js | 22 LTS (npm) |
+| WebView2 | Evergreen |
+| SQLCipher build helpers | NASM + Strawberry Perl (vendored OpenSSL) |
+
+Install steps, configuration, CI and troubleshooting live in the platform repository:
+`docs/DESKTOP_AGENT_SETUP.md`. Verify a machine with:
+
+```powershell
+# from the neatsprint-platform repository root
+./scripts/check-desktop-prereqs.ps1
+```
 
 ## Planned stack
 
@@ -30,11 +51,11 @@ privacy-controlled screenshots.
 
 Audio, video, camera, clipboard, keystroke content, browser history, hidden capture.
 
-## Before starting M3
+## Read first
 
 1. Read `docs/SECURITY.md` §6 and §9, `docs/ARCHITECTURE.md` §6, `docs/DEVELOPMENT_PLAN.md` M3.
 2. Confirm the Windows-first platform order (Q6) and the KMS model (ADR-005).
-3. Add the Rust toolchain to CI and a code-signing plan.
+3. Toolchain, CI and code-signing notes: `docs/DESKTOP_AGENT_SETUP.md` in the platform repo.
 
 ## Licence
 
