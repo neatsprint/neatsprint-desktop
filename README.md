@@ -10,13 +10,13 @@ privacy-controlled screenshots.
 
 Toolchain baseline:
 
-| Component | Version |
-| :--- | :--- |
-| Rust | stable `x86_64-pc-windows-msvc` (+ `rustfmt`, `clippy`) |
-| Visual Studio Build Tools 2022 | MSVC v143 workload + Windows 11 SDK |
-| Node.js | 22 LTS (npm) |
-| WebView2 | Evergreen |
-| SQLCipher build helpers | NASM + Strawberry Perl (vendored OpenSSL) |
+| Component                      | Version                                                 |
+| :----------------------------- | :------------------------------------------------------ |
+| Rust                           | stable `x86_64-pc-windows-msvc` (+ `rustfmt`, `clippy`) |
+| Visual Studio Build Tools 2022 | MSVC v143 workload + Windows 11 SDK                     |
+| Node.js                        | 22 LTS (npm)                                            |
+| WebView2                       | Evergreen                                               |
+| SQLCipher build helpers        | NASM + Strawberry Perl (vendored OpenSSL)               |
 
 Install steps, configuration, CI and troubleshooting live in the platform repository:
 `docs/DESKTOP_AGENT_SETUP.md`. Verify a machine with:
@@ -26,16 +26,39 @@ Install steps, configuration, CI and troubleshooting live in the platform reposi
 ./scripts/check-desktop-prereqs.ps1
 ```
 
+## Develop
+
+```powershell
+npm install
+npm run tauri dev      # Vite on :1420 plus the agent window, hot reload
+npm run build          # type-check and production UI bundle
+npm run lint           # ESLint
+npm run format:check   # Prettier
+npx tauri build --debug --no-bundle
+```
+
+Closing the window hides it to the tray; quit from the tray menu. The tray also shows and
+hides the window and re-focuses it when a second instance is started.
+
+```text
+src/          React UI (TypeScript strict)
+src-tauri/    Rust core: tray, IPC commands, and module stubs for M3-T23..T29
+              (device, db, capture, sync, timer)
+```
+
+The updater plugin is intentionally absent until `M3-T32`; it needs a real signing key and
+endpoints rather than a placeholder.
+
 ## Planned stack
 
-| Component | Choice |
-| :--- | :--- |
-| Shell | Tauri v2 (Rust core + React/TypeScript UI) |
-| Local database | SQLite via SQLCipher (AES-256) |
-| Key storage | OS keychain / TPM where available |
-| Capture | OS APIs, multi-monitor and DPI aware |
-| Updates | Signed Ed25519 update manifest |
-| Platforms | Windows 10/11 first, macOS next, Linux best-effort |
+| Component      | Choice                                             |
+| :------------- | :------------------------------------------------- |
+| Shell          | Tauri v2 (Rust core + React/TypeScript UI)         |
+| Local database | SQLite via SQLCipher (AES-256)                     |
+| Key storage    | OS keychain / TPM where available                  |
+| Capture        | OS APIs, multi-monitor and DPI aware               |
+| Updates        | Signed Ed25519 update manifest                     |
+| Platforms      | Windows 10/11 first, macOS next, Linux best-effort |
 
 ## Planned responsibilities
 

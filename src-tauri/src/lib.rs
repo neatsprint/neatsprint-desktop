@@ -1,0 +1,40 @@
+//! NeatSprint desktop agent.
+//!
+//! Tray-first shell for the agent. Module boundaries follow the milestone tasks:
+//! capture (M3-T27), local database (M3-T24), device identity (M3-T23), sync
+//! (M3-T29) and the timer (M3-T25).
+
+pub mod capture;
+mod commands;
+pub mod db;
+pub mod device;
+pub mod sync;
+pub mod timer;
+mod tray;
+
+pub fn run() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "neatsprint_agent=info".into()),
+        )
+        .init();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::show_main(app);
+        }))
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            tray::install(app.handle())?;
+            tray::hide_on_close(app.handle());
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![commands::agent_status])
+        .run(tauri::generate_context!())
+        .expect("failed to run NeatSprint Agent");
+}
