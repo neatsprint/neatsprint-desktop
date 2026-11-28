@@ -10,6 +10,7 @@ mod commands;
 pub mod db;
 pub mod device;
 mod idle;
+pub mod review;
 pub mod sync;
 pub mod timer;
 mod tray;
@@ -50,6 +51,10 @@ pub fn run() {
             commands::capture_now,
             commands::capture_cleanup,
             commands::capture_set_enabled,
+            commands::captures_list,
+            commands::capture_preview,
+            commands::capture_delete,
+            commands::sync_policy,
             commands::timer_status,
             commands::timer_start,
             commands::timer_pause,

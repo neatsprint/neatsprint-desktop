@@ -370,6 +370,18 @@ impl LocalStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
+    /// (id, captured_at, blob_path, state) for the review tray.
+    pub fn screenshot_items(&self) -> Result<Vec<(String, String, String, String)>, DbError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, captured_at, COALESCE(blob_path, ''), state
+             FROM pending_screenshots ORDER BY captured_at DESC",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
     pub fn delete_screenshot_row(&self, id: &str) -> Result<(), DbError> {
         self.conn
             .execute("DELETE FROM pending_screenshots WHERE id = ?1", [id])?;

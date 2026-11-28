@@ -205,6 +205,17 @@ impl ApiClient {
         self.succeed(response).await
     }
 
+    /// Privacy window and capture policy from Monitoring.
+    pub async fn fetch_privacy_window(&self) -> Result<u64, DeviceError> {
+        #[derive(Deserialize)]
+        struct Policy {
+            privacy_window_hours: u64,
+        }
+        let policy: Policy = serde_json::from_value(self.signed_get("/monitor/policy").await?)
+            .map_err(|error| DeviceError::Api(format!("unexpected policy: {error}")))?;
+        Ok(policy.privacy_window_hours)
+    }
+
     /// Every task assigned to the signed-in user, across projects.
     pub async fn fetch_my_tasks(&self) -> Result<Vec<CachedTask>, DeviceError> {
         #[derive(Deserialize)]

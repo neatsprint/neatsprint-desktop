@@ -55,6 +55,28 @@ type CaptureStatus = {
   monitors: { id: string; name: string; primary: boolean; width: number; height: number }[];
 };
 
+type CaptureItem = {
+  id: string;
+  capturedAt: string;
+  bytes: number;
+  remainingSeconds: number;
+  expired: boolean;
+  state: string;
+};
+
+function countdown(seconds: number): string {
+  if (seconds <= 0) return "window closed";
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  return hours > 0 ? `${hours}h ${minutes}m left` : `${Math.max(minutes, 1)}m left`;
+}
+
+function fileSize(bytes: number): string {
+  return bytes >= 1024 * 1024
+    ? `${(bytes / 1024 / 1024).toFixed(1)} MB`
+    : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
 const STATUS_LABELS: Record<string, string> = {
   TODO: "To do",
   IN_PROGRESS: "In progress",
@@ -90,21 +112,25 @@ export default function App() {
   const [tasks, setTasks] = useState<CachedTask[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [capture, setCapture] = useState<CaptureStatus | null>(null);
+  const [captures, setCaptures] = useState<CaptureItem[]>([]);
+  const [previews, setPreviews] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
     try {
-      const [agent, identity, database, cached, captures] = await Promise.all([
+      const [agent, identity, database, cached, capturesStatus, pending] = await Promise.all([
         invoke<AgentStatus>("agent_status"),
         invoke<DeviceStatus>("device_status"),
         invoke<DbStatus>("db_status"),
         invoke<CachedTask[]>("cached_tasks"),
         invoke<CaptureStatus>("capture_status"),
+        invoke<CaptureItem[]>("captures_list"),
       ]);
       setStatus(agent);
       setDevice(identity);
       setStore(database);
       setTasks(cached);
-      setCapture(captures);
+      setCapture(capturesStatus);
+      setCaptures(pending);
       setSelectedId((current) => current ?? cached[0]?.id ?? null);
     } catch (reason) {
       setError(String(reason));
@@ -182,7 +208,66 @@ export default function App() {
           : `${frames.length} encrypted frames captured.`,
       );
       setCapture(await invoke<CaptureStatus>("capture_status"));
+      setCaptures(await invoke<CaptureItem[]>("captures_list"));
       setStore(await invoke<DbStatus>("db_status"));
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function previewCapture(id: string) {
+    if (previews[id]) {
+      setPreviews((current) => {
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+      return;
+    }
+    setBusy(true);
+    try {
+      const data = await invoke<string>("capture_preview", { id });
+      setPreviews((current) => ({ ...current, [id]: data }));
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteCapture(id: string) {
+    if (!window.confirm("Delete this screenshot permanently?")) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const remaining = await invoke<number>("capture_delete", { id });
+      setPreviews((current) => {
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+      setCaptures(await invoke<CaptureItem[]>("captures_list"));
+      setCapture(await invoke<CaptureStatus>("capture_status"));
+      setStore(await invoke<DbStatus>("db_status"));
+      setNotice(`Screenshot deleted. ${remaining} still pending.`);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function syncPolicy() {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const hours = await invoke<number>("sync_policy");
+      setCaptures(await invoke<CaptureItem[]>("captures_list"));
+      setNotice(`Privacy window synced: ${hours}h.`);
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -495,6 +580,46 @@ export default function App() {
         ) : (
           <p className="muted">Reading capture status…</p>
         )}
+      </section>
+
+      <section className="card" aria-labelledby="review-heading">
+        <div className="card-head">
+          <h2 id="review-heading">Review pending screenshots</h2>
+          <button type="button" onClick={() => void syncPolicy()} disabled={busy}>
+            Sync window
+          </button>
+        </div>
+        {captures.length > 0 ? (
+          <div className="capture-grid">
+            {captures.map((item) => (
+              <div key={item.id} className="capture-card">
+                {previews[item.id] ? (
+                  <img src={previews[item.id]} alt="Screenshot preview" />
+                ) : null}
+                <p className="muted">
+                  {countdown(item.remainingSeconds)} · {fileSize(item.bytes)}
+                </p>
+                <div className="row">
+                  <button
+                    type="button"
+                    onClick={() => void previewCapture(item.id)}
+                    disabled={busy}
+                  >
+                    {previews[item.id] ? "Hide" : "Preview"}
+                  </button>
+                  <button type="button" onClick={() => void deleteCapture(item.id)} disabled={busy}>
+                    Delete
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="muted">No pending screenshots.</p>
+        )}
+        <p className="muted">
+          Previews are decrypted in memory; deleting destroys the encrypted file immediately.
+        </p>
       </section>
 
       <section className="card" aria-labelledby="db-heading">

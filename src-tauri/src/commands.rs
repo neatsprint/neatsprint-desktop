@@ -175,6 +175,46 @@ pub fn capture_set_enabled(enabled: bool) -> Result<crate::capture::CaptureStatu
     .map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+pub fn captures_list() -> Result<Vec<crate::review::CaptureItem>, String> {
+    db::with_store(|store| {
+        crate::review::list(store, chrono::Utc::now())
+            .map_err(|error| crate::db::DbError::Key(error.to_string()))
+    })
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn capture_preview(id: String) -> Result<String, String> {
+    db::with_store(|store| {
+        crate::review::preview(store, &id)
+            .map_err(|error| crate::db::DbError::Key(error.to_string()))
+    })
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn capture_delete(id: String) -> Result<usize, String> {
+    db::with_store(|store| {
+        crate::review::delete(store, &id)
+            .map_err(|error| crate::db::DbError::Key(error.to_string()))
+    })
+    .map_err(|error| error.to_string())
+}
+
+/// Pull the server privacy window so the countdown matches.
+#[tauri::command]
+pub async fn sync_policy() -> Result<u64, String> {
+    let client = ApiClient::from_env();
+    let hours = client.fetch_privacy_window().await.map_err(message)?;
+    db::with_store(|store| {
+        crate::review::set_window_hours(store, hours)
+            .map_err(|error| crate::db::DbError::Key(error.to_string()))
+    })
+    .map_err(|error| error.to_string())?;
+    Ok(hours)
+}
+
 /// Encrypted local store: path, schema version, counts and encryption check.
 #[tauri::command]
 pub fn db_status() -> Result<crate::db::StoreStatus, String> {
