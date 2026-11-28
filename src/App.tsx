@@ -1,27 +1,89 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 type AgentStatus = {
   version: string;
   apiBase: string;
-  deviceRegistered: boolean;
+  signedIn: boolean;
   timerState: string;
+};
+
+type DeviceStatus = {
+  deviceId: string;
+  publicKey: string;
+  signedIn: boolean;
 };
 
 export default function App() {
   const [status, setStatus] = useState<AgentStatus | null>(null);
+  const [device, setDevice] = useState<DeviceStatus | null>(null);
+  const [email, setEmail] = useState("owner@acme-labs.com");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const [agent, identity] = await Promise.all([
+        invoke<AgentStatus>("agent_status"),
+        invoke<DeviceStatus>("device_status"),
+      ]);
+      setStatus(agent);
+      setDevice(identity);
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }, []);
 
   useEffect(() => {
-    invoke<AgentStatus>("agent_status")
-      .then(setStatus)
-      .catch((reason) => setError(String(reason)));
-  }, []);
+    void load();
+  }, [load]);
+
+  async function connect(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const bound = await invoke<DeviceStatus>("connect", { email, password });
+      setDevice(bound);
+      setPassword("");
+      setNotice("This device is registered and signed in.");
+      await load();
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function probe() {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const count = await invoke<number>("signed_probe");
+      setNotice(`Signed request accepted. ${count} device(s) visible.`);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function signOut() {
+    await invoke("sign_out").catch((reason) => setError(String(reason)));
+    setNotice("Signed out on this device.");
+    await load();
+  }
 
   async function hideToTray() {
     await getCurrentWindow().hide();
   }
+
+  const signedIn = device?.signedIn ?? false;
 
   return (
     <main className="shell">
@@ -33,11 +95,68 @@ export default function App() {
         </div>
       </header>
 
+      {error ? <p className="alert error">{error}</p> : null}
+      {notice ? <p className="alert ok">{notice}</p> : null}
+
+      <section className="card" aria-labelledby="account-heading">
+        <h2 id="account-heading">This device</h2>
+        {signedIn ? (
+          <>
+            <dl className="facts">
+              <div>
+                <dt>Device ID</dt>
+                <dd className="mono">{device?.deviceId || "Not registered"}</dd>
+              </div>
+              <div>
+                <dt>Status</dt>
+                <dd>Signed in · requests are signed</dd>
+              </div>
+            </dl>
+            <div className="row">
+              <button type="button" onClick={() => void probe()} disabled={busy}>
+                Test signed request
+              </button>
+              <button type="button" onClick={() => void signOut()} disabled={busy}>
+                Sign out
+              </button>
+            </div>
+          </>
+        ) : (
+          <form onSubmit={(event) => void connect(event)} className="stack">
+            <p className="muted">
+              Sign in to register this device. The key pair stays in Windows Credential Manager;
+              only the public key reaches the server.
+            </p>
+            <label>
+              <span>Email</span>
+              <input
+                type="email"
+                value={email}
+                autoComplete="username"
+                onChange={(event) => setEmail(event.target.value)}
+                required
+              />
+            </label>
+            <label>
+              <span>Password</span>
+              <input
+                type="password"
+                value={password}
+                autoComplete="current-password"
+                onChange={(event) => setPassword(event.target.value)}
+                required
+              />
+            </label>
+            <button type="submit" className="primary" disabled={busy}>
+              {busy ? "Connecting…" : "Connect this device"}
+            </button>
+          </form>
+        )}
+      </section>
+
       <section className="card" aria-labelledby="status-heading">
         <h2 id="status-heading">Agent status</h2>
-        {error ? (
-          <p className="error">Could not read agent status: {error}</p>
-        ) : status ? (
+        {status ? (
           <dl className="facts">
             <div>
               <dt>Version</dt>
@@ -48,10 +167,6 @@ export default function App() {
               <dd className="mono">{status.apiBase}</dd>
             </div>
             <div>
-              <dt>Device</dt>
-              <dd>{status.deviceRegistered ? "Registered" : "Not registered yet"}</dd>
-            </div>
-            <div>
               <dt>Timer</dt>
               <dd className="capitalize">{status.timerState}</dd>
             </div>
@@ -59,17 +174,6 @@ export default function App() {
         ) : (
           <p className="muted">Reading status…</p>
         )}
-      </section>
-
-      <section className="card">
-        <h2>Timer</h2>
-        <p className="muted">
-          Start, pause and stop arrive with the timer module. Until then the agent stays idle and
-          captures nothing.
-        </p>
-        <button type="button" className="primary" disabled>
-          Start timer
-        </button>
       </section>
 
       <section className="card">

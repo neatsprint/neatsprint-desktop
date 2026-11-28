@@ -4,6 +4,7 @@
 //! capture (M3-T27), local database (M3-T24), device identity (M3-T23), sync
 //! (M3-T29) and the timer (M3-T25).
 
+pub mod api;
 pub mod capture;
 mod commands;
 pub mod db;
@@ -34,7 +35,13 @@ pub fn run() {
             tray::hide_on_close(app.handle());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![commands::agent_status])
+        .invoke_handler(tauri::generate_handler![
+            commands::agent_status,
+            commands::device_status,
+            commands::connect,
+            commands::signed_probe,
+            commands::sign_out
+        ])
         .run(tauri::generate_context!())
         .expect("failed to run NeatSprint Agent");
 }

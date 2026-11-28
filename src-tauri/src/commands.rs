@@ -2,13 +2,20 @@
 
 use serde::Serialize;
 
+use crate::api::ApiClient;
+use crate::device::{self, DeviceError, DeviceIdentity, DeviceStatus};
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentStatus {
     pub version: String,
     pub api_base: String,
-    pub device_registered: bool,
+    pub signed_in: bool,
     pub timer_state: String,
+}
+
+fn message(error: DeviceError) -> String {
+    error.to_string()
 }
 
 /// Snapshot of the agent for the status screen.
@@ -20,7 +27,65 @@ pub fn agent_status(app: tauri::AppHandle) -> AgentStatus {
     AgentStatus {
         version: app.package_info().version.to_string(),
         api_base,
-        device_registered: false,
+        signed_in: device::signed_in(),
         timer_state: crate::timer::TimerState::Idle.as_str().to_string(),
     }
+}
+
+/// Device identity: created on first run, public half only ever leaves the machine.
+#[tauri::command]
+pub fn device_status() -> Result<DeviceStatus, String> {
+    let identity = DeviceIdentity::load_or_create().map_err(message)?;
+    Ok(DeviceStatus {
+        device_id: identity.device_id.clone().unwrap_or_default(),
+        public_key: identity.public_key_b64(),
+        signed_in: device::signed_in(),
+    })
+}
+
+/// Sign in, register this device and swap the session for a device-bound one.
+#[tauri::command]
+pub async fn connect(email: String, password: String) -> Result<DeviceStatus, String> {
+    let client = ApiClient::from_env();
+    let mut identity = DeviceIdentity::load_or_create().map_err(message)?;
+    let device_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Desktop agent".to_string());
+
+    let unbound = client.login(&email, &password).await.map_err(message)?;
+    let record = client
+        .register_device(
+            &unbound.access_token,
+            &device_name,
+            &identity.public_key_b64(),
+        )
+        .await
+        .map_err(message)?;
+    identity.set_server_device_id(&record.id).map_err(message)?;
+    let bound = client
+        .bind_session(&unbound.access_token, &identity)
+        .await
+        .map_err(message)?;
+    device::store_tokens(&bound).map_err(message)?;
+
+    Ok(DeviceStatus {
+        device_id: record.id,
+        public_key: identity.public_key_b64(),
+        signed_in: true,
+    })
+}
+
+/// Prove signed requests work: fetches the device list through the gateway.
+#[tauri::command]
+pub async fn signed_probe() -> Result<usize, String> {
+    let client = ApiClient::from_env();
+    let value = client
+        .signed_get("/monitor/devices")
+        .await
+        .map_err(message)?;
+    Ok(value.as_array().map(Vec::len).unwrap_or(0))
+}
+
+/// Forget the local tokens (the device key pair stays in the keychain).
+#[tauri::command]
+pub fn sign_out() -> Result<(), String> {
+    device::clear_tokens().map_err(message)
 }

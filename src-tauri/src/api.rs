@@ -1,0 +1,206 @@
+//! Small API client for the gateway, with device proofs on every call (M3-T23).
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use crate::device::{DeviceError, DeviceIdentity, DeviceRecord, TokenPair};
+
+#[derive(Debug, Clone)]
+pub struct ApiClient {
+    origin: String,
+    prefix: String,
+    http: reqwest::Client,
+}
+
+#[derive(Debug, Deserialize)]
+struct Envelope<T> {
+    data: T,
+}
+
+#[derive(Debug, Deserialize)]
+struct Problem {
+    code: Option<String>,
+    detail: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct LoginBody<'a> {
+    email: &'a str,
+    password: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+struct RegisterBody<'a> {
+    name: &'a str,
+    platform: &'a str,
+    public_key: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+struct DeviceSessionBody<'a> {
+    device_id: &'a str,
+}
+
+#[derive(Debug, Deserialize)]
+struct RefreshResponse {
+    access_token: String,
+    refresh_token: String,
+}
+
+impl ApiClient {
+    pub fn from_env() -> Self {
+        let base = std::env::var("NEATSPRINT_API_BASE")
+            .unwrap_or_else(|_| "http://localhost:8000/api/v1".to_string());
+        let (origin, prefix) = match base.split_once("/api/") {
+            Some((origin, rest)) => (origin.to_string(), format!("/api/{rest}")),
+            None => (
+                base.trim_end_matches('/').to_string(),
+                "/api/v1".to_string(),
+            ),
+        };
+        Self {
+            origin,
+            prefix,
+            http: reqwest::Client::new(),
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{}{}", self.origin, self.prefix, path)
+    }
+
+    fn signed_path(&self, path: &str) -> String {
+        format!("{}{}", self.prefix, path)
+    }
+
+    async fn succeed<T: DeserializeOwned>(
+        &self,
+        response: reqwest::Response,
+    ) -> Result<T, DeviceError> {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        if !status.is_success() {
+            let problem: Problem = serde_json::from_str(&body).unwrap_or(Problem {
+                code: None,
+                detail: None,
+            });
+            let code = problem.code.unwrap_or_else(|| status.to_string());
+            let detail = problem
+                .detail
+                .unwrap_or_else(|| "request failed".to_string());
+            return Err(DeviceError::Api(format!("{code}: {detail}")));
+        }
+        let parsed: Envelope<T> = serde_json::from_str(&body)
+            .map_err(|error| DeviceError::Api(format!("unexpected response: {error}")))?;
+        Ok(parsed.data)
+    }
+
+    pub async fn login(&self, email: &str, password: &str) -> Result<TokenPair, DeviceError> {
+        let response = self
+            .http
+            .post(self.url("/auth/login"))
+            .json(&LoginBody { email, password })
+            .send()
+            .await?;
+        let tokens: TokenPair = self.succeed(response).await?;
+        Ok(tokens)
+    }
+
+    pub async fn register_device(
+        &self,
+        token: &str,
+        name: &str,
+        public_key: &str,
+    ) -> Result<DeviceRecord, DeviceError> {
+        let response = self
+            .http
+            .post(self.url("/monitor/devices"))
+            .bearer_auth(token)
+            .json(&RegisterBody {
+                name,
+                platform: "WINDOWS",
+                public_key,
+            })
+            .send()
+            .await?;
+        self.succeed(response).await
+    }
+
+    pub async fn bind_session(
+        &self,
+        token: &str,
+        identity: &DeviceIdentity,
+    ) -> Result<TokenPair, DeviceError> {
+        let device_id = identity.require_device_id()?.to_string();
+        let body = serde_json::to_vec(&DeviceSessionBody {
+            device_id: &device_id,
+        })
+        .map_err(|error| DeviceError::Api(error.to_string()))?;
+        let (device_id, proof) =
+            identity.proof_headers("POST", &self.signed_path("/auth/device-session"), &body)?;
+        let response = self
+            .http
+            .post(self.url("/auth/device-session"))
+            .bearer_auth(token)
+            .header("X-Device-ID", device_id)
+            .header("X-Device-Proof", proof)
+            .header("Content-Type", "application/json")
+            .body(body)
+            .send()
+            .await?;
+        self.succeed(response).await
+    }
+
+    async fn refresh(&self, refresh_token: &str) -> Result<TokenPair, DeviceError> {
+        let response = self
+            .http
+            .post(self.url("/auth/refresh"))
+            .json(&serde_json::json!({ "refresh_token": refresh_token }))
+            .send()
+            .await?;
+        let refreshed: RefreshResponse = self.succeed(response).await?;
+        Ok(TokenPair {
+            access_token: refreshed.access_token,
+            refresh_token: refreshed.refresh_token,
+        })
+    }
+
+    /// GET with a device proof. Mints a fresh access token from the refresh token
+    /// when the in-memory one is missing or expired.
+    pub async fn signed_get(&self, path: &str) -> Result<serde_json::Value, DeviceError> {
+        let identity = DeviceIdentity::load_or_create()?;
+
+        if let Some(token) = crate::device::access_token() {
+            match self.try_signed_get(&identity, &token, path).await {
+                Ok(value) => return Ok(value),
+                Err(DeviceError::Api(ref message)) if message.starts_with("token_expired") => {}
+                Err(error) => return Err(error),
+            }
+        }
+
+        let refresh = crate::device::stored_refresh_token()?
+            .ok_or_else(|| DeviceError::Api("not signed in".to_string()))?;
+        let tokens = self.refresh(&refresh).await?;
+        crate::device::store_tokens(&tokens)?;
+        self.try_signed_get(&identity, &tokens.access_token, path)
+            .await
+    }
+
+    async fn try_signed_get(
+        &self,
+        identity: &DeviceIdentity,
+        token: &str,
+        path: &str,
+    ) -> Result<serde_json::Value, DeviceError> {
+        let (device_id, proof) = identity.proof_headers("GET", &self.signed_path(path), b"")?;
+        let response = self
+            .http
+            .get(self.url(path))
+            .bearer_auth(token)
+            .header("X-Device-ID", device_id)
+            .header("X-Device-Proof", proof)
+            .send()
+            .await?;
+        self.succeed(response).await
+    }
+}
