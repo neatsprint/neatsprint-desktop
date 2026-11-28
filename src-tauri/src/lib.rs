@@ -9,6 +9,7 @@ pub mod capture;
 mod commands;
 pub mod db;
 pub mod device;
+mod idle;
 pub mod sync;
 pub mod timer;
 mod tray;
@@ -41,6 +42,11 @@ pub fn run() {
             commands::connect,
             commands::signed_probe,
             commands::db_status,
+            commands::timer_status,
+            commands::timer_start,
+            commands::timer_pause,
+            commands::timer_resume,
+            commands::timer_stop,
             commands::sign_out
         ])
         .run(tauri::generate_context!())

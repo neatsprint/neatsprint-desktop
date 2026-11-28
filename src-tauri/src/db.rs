@@ -7,6 +7,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use aes_gcm::aead::{Aead, KeyInit};
@@ -109,9 +110,8 @@ fn wrap_secret() -> Result<Vec<u8>, DbError> {
     }
 }
 
-fn load_or_create_key(dir: &Path) -> Result<[u8; 32], DbError> {
+fn load_or_create_key(dir: &Path, secret: &[u8]) -> Result<[u8; 32], DbError> {
     let key_path = dir.join(KEY_FILE);
-    let secret = wrap_secret()?;
 
     if key_path.exists() {
         let envelope: KeyEnvelope = serde_json::from_slice(&fs::read(&key_path)?)
@@ -128,7 +128,7 @@ fn load_or_create_key(dir: &Path) -> Result<[u8; 32], DbError> {
         let wrapped = STANDARD
             .decode(envelope.wrapped)
             .map_err(|error| DbError::Key(error.to_string()))?;
-        let kek = derive_kek(&secret, &salt)?;
+        let kek = derive_kek(secret, &salt)?;
         let cipher = Aes256Gcm::new_from_slice(&kek).map_err(|_| DbError::Key("bad key".into()))?;
         let plain = cipher
             .decrypt(Nonce::from_slice(&nonce), wrapped.as_ref())
@@ -146,7 +146,7 @@ fn load_or_create_key(dir: &Path) -> Result<[u8; 32], DbError> {
     let mut nonce = [0u8; 12];
     OsRng.fill_bytes(&mut nonce);
 
-    let kek = derive_kek(&secret, &salt)?;
+    let kek = derive_kek(secret, &salt)?;
     let cipher = Aes256Gcm::new_from_slice(&kek).map_err(|_| DbError::Key("bad key".into()))?;
     let wrapped = cipher
         .encrypt(Nonce::from_slice(&nonce), key.as_slice())
@@ -219,9 +219,15 @@ fn apply_schema(conn: &Connection) -> Result<(), DbError> {
 impl LocalStore {
     pub fn open() -> Result<Self, DbError> {
         let dir = data_dir();
-        fs::create_dir_all(&dir)?;
+        let secret = wrap_secret()?;
+        Self::open_with(&dir, &secret)
+    }
+
+    /// Explicit directory and wrapping secret, used by tests and future headless runs.
+    pub fn open_with(dir: &Path, secret: &[u8]) -> Result<Self, DbError> {
+        fs::create_dir_all(dir)?;
         let path = dir.join(DB_FILE);
-        let key = load_or_create_key(&dir)?;
+        let key = load_or_create_key(dir, secret)?;
 
         let conn = Connection::open(&path)?;
         conn.busy_timeout(Duration::from_secs(5))?;
@@ -267,6 +273,44 @@ impl LocalStore {
             .transpose()?)
     }
 
+    /// Queue a stopped timer as a pending worklog for the sync worker.
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_worklog(
+        &self,
+        client_id: &str,
+        item_id: Option<&str>,
+        sprint_id: Option<&str>,
+        started_at: &str,
+        ended_at: &str,
+        duration_seconds: i64,
+        comment: Option<&str>,
+    ) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO pending_worklogs
+                (client_id, item_id, sprint_id, started_at, ended_at, duration_seconds,
+                 comment, created_at, attempts)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, datetime('now'), 0)",
+            (
+                client_id,
+                item_id,
+                sprint_id,
+                started_at,
+                ended_at,
+                duration_seconds,
+                comment,
+            ),
+        )?;
+        Ok(())
+    }
+
+    pub fn pending_worklogs(&self) -> Result<i64, DbError> {
+        Ok(self
+            .conn
+            .query_row("SELECT count(*) FROM pending_worklogs", [], |row| {
+                row.get(0)
+            })?)
+    }
+
     pub fn status(&self) -> Result<StoreStatus, DbError> {
         let count = |table: &str| -> Result<i64, DbError> {
             Ok(self
@@ -304,30 +348,44 @@ pub fn plain_open_fails(path: &Path) -> bool {
     }
 }
 
+/// One process-wide store, so Argon2id runs once rather than on every timer tick.
+pub fn with_store<T>(action: impl FnOnce(&LocalStore) -> Result<T, DbError>) -> Result<T, DbError> {
+    static SHARED: OnceLock<Mutex<Option<LocalStore>>> = OnceLock::new();
+    let slot = SHARED.get_or_init(|| Mutex::new(None));
+    let mut guard = slot
+        .lock()
+        .map_err(|_| DbError::Key("local store lock is poisoned".to_string()))?;
+    if guard.is_none() {
+        *guard = Some(LocalStore::open()?);
+    }
+    match guard.as_ref() {
+        Some(store) => action(store),
+        None => Err(DbError::Key("local store is unavailable".to_string())),
+    }
+}
+
 fn hex_bytes(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{load_or_create_key, plain_open_fails, LocalStore};
-    use base64::{engine::general_purpose::STANDARD, Engine};
+    use super::{plain_open_fails, LocalStore};
     use std::fs;
 
     #[test]
     fn encrypted_store_round_trip() {
         let dir = tempfile::tempdir().expect("temp dir");
-        std::env::set_var("NEATSPRINT_DATA_DIR", dir.path());
-        std::env::set_var("NEATSPRINT_DB_SECRET_B64", STANDARD.encode([7u8; 32]));
+        let secret = [7u8; 32];
 
-        let store = LocalStore::open().expect("open store");
+        let store = LocalStore::open_with(dir.path(), &secret).expect("open store");
         store.set_sync_state("cursor", "42").expect("write state");
         let status = store.status().expect("status");
         assert_eq!(status.schema_version, 1);
         assert!(status.encrypted, "plain SQLite must not read the file");
         drop(store);
 
-        let reopened = LocalStore::open().expect("reopen store");
+        let reopened = LocalStore::open_with(dir.path(), &secret).expect("reopen store");
         assert_eq!(
             reopened
                 .sync_state("cursor")
@@ -346,7 +404,7 @@ mod tests {
             "schema names must not appear in the raw file"
         );
 
-        let key = load_or_create_key(dir.path()).expect("load key");
+        let key = super::load_or_create_key(dir.path(), &secret).expect("load key");
         let hex = key
             .iter()
             .map(|byte| format!("{byte:02x}"))

@@ -3,7 +3,9 @@
 use serde::Serialize;
 
 use crate::api::ApiClient;
+use crate::db;
 use crate::device::{self, DeviceError, DeviceIdentity, DeviceStatus};
+use crate::timer::{self, TimerSnapshot};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,8 +30,37 @@ pub fn agent_status(app: tauri::AppHandle) -> AgentStatus {
         version: app.package_info().version.to_string(),
         api_base,
         signed_in: device::signed_in(),
-        timer_state: crate::timer::TimerState::Idle.as_str().to_string(),
+        timer_state: db::with_store(timer::state)
+            .unwrap_or_default()
+            .as_str()
+            .to_string(),
     }
+}
+
+#[tauri::command]
+pub fn timer_status() -> Result<TimerSnapshot, String> {
+    db::with_store(timer::snapshot_now).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn timer_start(item_id: Option<String>) -> Result<TimerSnapshot, String> {
+    db::with_store(|store| timer::start(store, item_id.as_deref()))
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn timer_pause() -> Result<TimerSnapshot, String> {
+    db::with_store(timer::pause).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn timer_resume() -> Result<TimerSnapshot, String> {
+    db::with_store(timer::resume).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn timer_stop() -> Result<TimerSnapshot, String> {
+    db::with_store(timer::stop).map_err(|error| error.to_string())
 }
 
 /// Device identity: created on first run, public half only ever leaves the machine.

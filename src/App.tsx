@@ -25,6 +25,24 @@ type DbStatus = {
   encrypted: boolean;
 };
 
+type TimerSnapshot = {
+  state: "idle" | "running" | "paused";
+  elapsedSeconds: number;
+  idleSeconds: number;
+  itemId: string | null;
+  queuedWorklogs: number;
+};
+
+function clock(totalSeconds: number): string {
+  const seconds = Math.max(0, Math.floor(totalSeconds));
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  return hours > 0
+    ? `${hours}:${pad(minutes)}:${pad(seconds % 60)}`
+    : `${pad(minutes)}:${pad(seconds % 60)}`;
+}
+
 export default function App() {
   const [status, setStatus] = useState<AgentStatus | null>(null);
   const [device, setDevice] = useState<DeviceStatus | null>(null);
@@ -34,6 +52,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [store, setStore] = useState<DbStatus | null>(null);
+  const [timer, setTimer] = useState<TimerSnapshot | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -53,6 +72,41 @@ export default function App() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    let active = true;
+    const tick = () => {
+      invoke<TimerSnapshot>("timer_status")
+        .then((value) => {
+          if (active) setTimer(value);
+        })
+        .catch(() => null);
+    };
+    void tick();
+    const interval = window.setInterval(tick, 1000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, []);
+
+  async function timerAction(action: "start" | "pause" | "resume" | "stop") {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const next = await invoke<TimerSnapshot>(`timer_${action}`);
+      setTimer(next);
+      if (action === "stop") {
+        setNotice("Timer stopped; the entry is queued for sync.");
+        setStore(await invoke<DbStatus>("db_status"));
+      }
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function connect(event: React.FormEvent) {
     event.preventDefault();
@@ -186,6 +240,57 @@ export default function App() {
           </dl>
         ) : (
           <p className="muted">Reading status…</p>
+        )}
+      </section>
+
+      <section className="card" aria-labelledby="timer-heading">
+        <h2 id="timer-heading">Timer</h2>
+        {timer ? (
+          <>
+            <p className="timer-clock">{clock(timer.elapsedSeconds)}</p>
+            <p className="muted">
+              {timer.state === "running"
+                ? `Running · idle ${timer.idleSeconds}s`
+                : timer.state === "paused"
+                  ? "Paused — resume or stop to save the entry"
+                  : "Stopped"}
+            </p>
+            <div className="row">
+              {timer.state === "idle" ? (
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => void timerAction("start")}
+                  disabled={busy}
+                >
+                  Start timer
+                </button>
+              ) : null}
+              {timer.state === "running" ? (
+                <button type="button" onClick={() => void timerAction("pause")} disabled={busy}>
+                  Pause
+                </button>
+              ) : null}
+              {timer.state === "paused" ? (
+                <button type="button" onClick={() => void timerAction("resume")} disabled={busy}>
+                  Resume
+                </button>
+              ) : null}
+              {timer.state !== "idle" ? (
+                <button type="button" onClick={() => void timerAction("stop")} disabled={busy}>
+                  Stop and queue
+                </button>
+              ) : null}
+            </div>
+            {timer.queuedWorklogs > 0 ? (
+              <p className="muted">
+                {timer.queuedWorklogs} entr{timer.queuedWorklogs === 1 ? "y" : "ies"} waiting to
+                sync
+              </p>
+            ) : null}
+          </>
+        ) : (
+          <p className="muted">Reading timer…</p>
         )}
       </section>
 
