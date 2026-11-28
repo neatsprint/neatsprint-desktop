@@ -45,6 +45,16 @@ type CachedTask = {
   updatedAt: string;
 };
 
+type CaptureStatus = {
+  enabled: boolean;
+  minSeconds: number;
+  maxSeconds: number;
+  lastCaptureAt: string | null;
+  pending: number;
+  monitored: number;
+  monitors: { id: string; name: string; primary: boolean; width: number; height: number }[];
+};
+
 const STATUS_LABELS: Record<string, string> = {
   TODO: "To do",
   IN_PROGRESS: "In progress",
@@ -79,19 +89,22 @@ export default function App() {
   const [timer, setTimer] = useState<TimerSnapshot | null>(null);
   const [tasks, setTasks] = useState<CachedTask[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [capture, setCapture] = useState<CaptureStatus | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const [agent, identity, database, cached] = await Promise.all([
+      const [agent, identity, database, cached, captures] = await Promise.all([
         invoke<AgentStatus>("agent_status"),
         invoke<DeviceStatus>("device_status"),
         invoke<DbStatus>("db_status"),
         invoke<CachedTask[]>("cached_tasks"),
+        invoke<CaptureStatus>("capture_status"),
       ]);
       setStatus(agent);
       setDevice(identity);
       setStore(database);
       setTasks(cached);
+      setCapture(captures);
       setSelectedId((current) => current ?? cached[0]?.id ?? null);
     } catch (reason) {
       setError(String(reason));
@@ -150,6 +163,56 @@ export default function App() {
         setNotice("Timer stopped; the entry is queued for sync.");
         setStore(await invoke<DbStatus>("db_status"));
       }
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function captureNow() {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const frames = await invoke<{ id: string }[]>("capture_now");
+      setNotice(
+        frames.length === 1
+          ? "1 encrypted frame captured."
+          : `${frames.length} encrypted frames captured.`,
+      );
+      setCapture(await invoke<CaptureStatus>("capture_status"));
+      setStore(await invoke<DbStatus>("db_status"));
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function captureCleanup() {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const [files, rows] = await invoke<[number, number]>("capture_cleanup");
+      setNotice(`Cleanup removed ${rows} row(s) and ${files} orphan file(s).`);
+      setCapture(await invoke<CaptureStatus>("capture_status"));
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleCapture() {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      setCapture(
+        await invoke<CaptureStatus>("capture_set_enabled", { enabled: !capture?.enabled }),
+      );
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -379,6 +442,58 @@ export default function App() {
           </>
         ) : (
           <p className="muted">Reading timer…</p>
+        )}
+      </section>
+
+      <section className="card" aria-labelledby="capture-heading">
+        <div className="card-head">
+          <h2 id="capture-heading">Screenshots</h2>
+          <button type="button" onClick={() => void toggleCapture()} disabled={busy}>
+            {capture?.enabled ? "Pause capture" : "Resume capture"}
+          </button>
+        </div>
+        {capture ? (
+          <>
+            <dl className="facts">
+              <div>
+                <dt>Interval</dt>
+                <dd>
+                  {Math.round(capture.minSeconds / 60)}–{Math.round(capture.maxSeconds / 60)} min,
+                  randomised
+                </dd>
+              </div>
+              <div>
+                <dt>Monitors</dt>
+                <dd>{capture.monitored}</dd>
+              </div>
+              <div>
+                <dt>Last capture</dt>
+                <dd>
+                  {capture.lastCaptureAt
+                    ? new Date(capture.lastCaptureAt).toLocaleTimeString()
+                    : "None yet"}
+                </dd>
+              </div>
+              <div>
+                <dt>Pending</dt>
+                <dd>{capture.pending}</dd>
+              </div>
+            </dl>
+            <div className="row">
+              <button type="button" onClick={() => void captureNow()} disabled={busy}>
+                Capture now
+              </button>
+              <button type="button" onClick={() => void captureCleanup()} disabled={busy}>
+                Clean up
+              </button>
+            </div>
+            <p className="muted">
+              Only while the timer runs, with a visible indicator. Frames are encrypted before they
+              reach disk.
+            </p>
+          </>
+        ) : (
+          <p className="muted">Reading capture status…</p>
         )}
       </section>
 

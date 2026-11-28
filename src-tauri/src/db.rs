@@ -87,6 +87,11 @@ fn data_dir() -> PathBuf {
         .join("NeatSprint")
 }
 
+/// Directory holding the database, key envelope and capture blobs.
+pub fn data_directory() -> PathBuf {
+    data_dir()
+}
+
 fn derive_kek(secret: &[u8], salt: &[u8]) -> Result<[u8; 32], DbError> {
     let params = Params::new(ARGON_MEMORY_KIB, ARGON_ITERATIONS, ARGON_LANES, Some(32))
         .map_err(|error| DbError::Key(error.to_string()))?;
@@ -265,6 +270,14 @@ impl LocalStore {
         &self.path
     }
 
+    /// Directory holding the database and its sidecar files.
+    pub fn directory(&self) -> PathBuf {
+        self.path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
     pub fn set_sync_state(&self, key: &str, value: &str) -> Result<(), DbError> {
         self.conn.execute(
             "INSERT INTO sync_state (key, value, updated_at) VALUES (?1, ?2, datetime('now'))
@@ -321,6 +334,46 @@ impl LocalStore {
             .query_row("SELECT count(*) FROM pending_worklogs", [], |row| {
                 row.get(0)
             })?)
+    }
+
+    pub fn pending_screenshots(&self) -> Result<i64, DbError> {
+        Ok(self
+            .conn
+            .query_row("SELECT count(*) FROM pending_screenshots", [], |row| {
+                row.get(0)
+            })?)
+    }
+
+    /// Record a captured frame (or update its state).
+    pub fn insert_screenshot(
+        &self,
+        id: &str,
+        captured_at: &str,
+        blob_path: &str,
+        state: &str,
+    ) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT INTO pending_screenshots (id, captured_at, blob_path, state, attempts)
+             VALUES (?1, ?2, ?3, ?4, 0)
+             ON CONFLICT(id) DO UPDATE SET state = excluded.state, blob_path = excluded.blob_path",
+            (id, captured_at, blob_path, state),
+        )?;
+        Ok(())
+    }
+
+    /// (id, blob_path, state) for every capture row.
+    pub fn screenshot_rows(&self) -> Result<Vec<(String, String, String)>, DbError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, COALESCE(blob_path, ''), state FROM pending_screenshots ORDER BY captured_at",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn delete_screenshot_row(&self, id: &str) -> Result<(), DbError> {
+        self.conn
+            .execute("DELETE FROM pending_screenshots WHERE id = ?1", [id])?;
+        Ok(())
     }
 
     /// Insert or refresh a task pulled from the server.

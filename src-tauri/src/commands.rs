@@ -137,6 +137,44 @@ pub fn cached_tasks() -> Result<Vec<crate::db::CachedTask>, String> {
     db::with_store(|store| store.tasks()).map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+pub fn capture_status() -> Result<crate::capture::CaptureStatus, String> {
+    db::with_store(|store| {
+        crate::capture::status(store).map_err(|error| crate::db::DbError::Key(error.to_string()))
+    })
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn capture_now() -> Result<Vec<crate::capture::CaptureResult>, String> {
+    db::with_store(|store| {
+        crate::capture::capture_now(store)
+            .map_err(|error| crate::db::DbError::Key(error.to_string()))
+    })
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn capture_cleanup() -> Result<(usize, usize), String> {
+    db::with_store(|store| {
+        crate::capture::cleanup(store).map_err(|error| crate::db::DbError::Key(error.to_string()))
+    })
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn capture_set_enabled(enabled: bool) -> Result<crate::capture::CaptureStatus, String> {
+    db::with_store(|store| {
+        let mut settings = crate::capture::load_settings(store)
+            .map_err(|error| crate::db::DbError::Key(error.to_string()))?;
+        settings.enabled = enabled;
+        crate::capture::save_settings(store, &settings)
+            .map_err(|error| crate::db::DbError::Key(error.to_string()))?;
+        crate::capture::status(store).map_err(|error| crate::db::DbError::Key(error.to_string()))
+    })
+    .map_err(|error| error.to_string())
+}
+
 /// Encrypted local store: path, schema version, counts and encryption check.
 #[tauri::command]
 pub fn db_status() -> Result<crate::db::StoreStatus, String> {

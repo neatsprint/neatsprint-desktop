@@ -32,6 +32,8 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
+            capture::ensure_dpi_awareness();
+            capture::spawn_worker();
             tray::install(app.handle())?;
             tray::hide_on_close(app.handle());
             Ok(())
@@ -44,6 +46,10 @@ pub fn run() {
             commands::db_status,
             commands::sync_tasks,
             commands::cached_tasks,
+            commands::capture_status,
+            commands::capture_now,
+            commands::capture_cleanup,
+            commands::capture_set_enabled,
             commands::timer_status,
             commands::timer_start,
             commands::timer_pause,
