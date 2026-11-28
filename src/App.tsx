@@ -15,6 +15,16 @@ type DeviceStatus = {
   signedIn: boolean;
 };
 
+type DbStatus = {
+  path: string;
+  schemaVersion: number;
+  tasks: number;
+  pendingWorklogs: number;
+  pendingScreenshots: number;
+  bytes: number;
+  encrypted: boolean;
+};
+
 export default function App() {
   const [status, setStatus] = useState<AgentStatus | null>(null);
   const [device, setDevice] = useState<DeviceStatus | null>(null);
@@ -23,15 +33,18 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [store, setStore] = useState<DbStatus | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const [agent, identity] = await Promise.all([
+      const [agent, identity, database] = await Promise.all([
         invoke<AgentStatus>("agent_status"),
         invoke<DeviceStatus>("device_status"),
+        invoke<DbStatus>("db_status"),
       ]);
       setStatus(agent);
       setDevice(identity);
+      setStore(database);
     } catch (reason) {
       setError(String(reason));
     }
@@ -173,6 +186,40 @@ export default function App() {
           </dl>
         ) : (
           <p className="muted">Reading status…</p>
+        )}
+      </section>
+
+      <section className="card" aria-labelledby="db-heading">
+        <h2 id="db-heading">Local database</h2>
+        {store ? (
+          <>
+            <dl className="facts">
+              <div>
+                <dt>Path</dt>
+                <dd className="mono">{store.path}</dd>
+              </div>
+              <div>
+                <dt>Schema</dt>
+                <dd>v{store.schemaVersion}</dd>
+              </div>
+              <div>
+                <dt>Queued</dt>
+                <dd>
+                  {store.pendingWorklogs} worklogs · {store.pendingScreenshots} screenshots
+                </dd>
+              </div>
+              <div>
+                <dt>Cached tasks</dt>
+                <dd>{store.tasks}</dd>
+              </div>
+              <div>
+                <dt>At rest</dt>
+                <dd>{store.encrypted ? "Encrypted (SQLCipher)" : "NOT encrypted"}</dd>
+              </div>
+            </dl>
+          </>
+        ) : (
+          <p className="muted">Opening the encrypted store…</p>
         )}
       </section>
 

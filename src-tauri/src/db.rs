@@ -1,6 +1,362 @@
-//! Local encrypted store (M3-T24).
+//! Encrypted local store (M3-T24).
 //!
-//! SQLCipher (AES-256) with an Argon2id-derived key wrapped by the OS keychain.
-//! Tables: local_tasks, pending_worklogs, pending_screenshots, sync_state.
+//! SQLCipher (AES-256) holds the offline queue. The database key is random and never
+//! touches disk unwrapped: it is sealed with AES-256-GCM under a key derived with
+//! Argon2id from a secret kept in the OS keychain. The sealed envelope lives beside
+//! the database.
 
-pub const LOCAL_DB_FILE: &str = "neatsprint.db";
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::{Aes256Gcm, Nonce};
+use argon2::{Algorithm, Argon2, Params, Version};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use rand::rngs::OsRng;
+use rand::RngCore;
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+
+use crate::device::KEYCHAIN_SERVICE;
+
+pub const SCHEMA_VERSION: i64 = 1;
+const WRAP_SECRET_ENTRY: &str = "db-wrap-secret";
+const DB_FILE: &str = "agent.db";
+const KEY_FILE: &str = "db.key";
+const ARGON_MEMORY_KIB: u32 = 64 * 1024;
+const ARGON_ITERATIONS: u32 = 3;
+const ARGON_LANES: u32 = 4;
+
+#[derive(Debug, thiserror::Error)]
+pub enum DbError {
+    #[error("local database error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("key management error: {0}")]
+    Key(String),
+    #[error("keychain error: {0}")]
+    Keychain(#[from] keyring::Error),
+    #[error("file error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoreStatus {
+    pub path: String,
+    pub schema_version: i64,
+    pub tasks: i64,
+    pub pending_worklogs: i64,
+    pub pending_screenshots: i64,
+    pub bytes: u64,
+    pub encrypted: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct KeyEnvelope {
+    version: u8,
+    salt: String,
+    nonce: String,
+    wrapped: String,
+}
+
+pub struct LocalStore {
+    path: PathBuf,
+    conn: Connection,
+}
+
+fn data_dir() -> PathBuf {
+    if let Ok(custom) = std::env::var("NEATSPRINT_DATA_DIR") {
+        return PathBuf::from(custom);
+    }
+    dirs::data_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("NeatSprint")
+}
+
+fn derive_kek(secret: &[u8], salt: &[u8]) -> Result<[u8; 32], DbError> {
+    let params = Params::new(ARGON_MEMORY_KIB, ARGON_ITERATIONS, ARGON_LANES, Some(32))
+        .map_err(|error| DbError::Key(error.to_string()))?;
+    let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut kek = [0u8; 32];
+    argon
+        .hash_password_into(secret, salt, &mut kek)
+        .map_err(|error| DbError::Key(error.to_string()))?;
+    Ok(kek)
+}
+
+/// The secret that seals the database key: from the OS keychain, or an explicit
+/// override used by tests.
+fn wrap_secret() -> Result<Vec<u8>, DbError> {
+    if let Ok(encoded) = std::env::var("NEATSPRINT_DB_SECRET_B64") {
+        return STANDARD
+            .decode(encoded)
+            .map_err(|error| DbError::Key(error.to_string()));
+    }
+
+    let entry = keyring::Entry::new(KEYCHAIN_SERVICE, WRAP_SECRET_ENTRY)?;
+    match entry.get_password() {
+        Ok(encoded) => STANDARD
+            .decode(encoded)
+            .map_err(|error| DbError::Key(error.to_string())),
+        Err(keyring::Error::NoEntry) => {
+            let mut secret = vec![0u8; 32];
+            OsRng.fill_bytes(&mut secret);
+            entry.set_password(&STANDARD.encode(&secret))?;
+            Ok(secret)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn load_or_create_key(dir: &Path) -> Result<[u8; 32], DbError> {
+    let key_path = dir.join(KEY_FILE);
+    let secret = wrap_secret()?;
+
+    if key_path.exists() {
+        let envelope: KeyEnvelope = serde_json::from_slice(&fs::read(&key_path)?)
+            .map_err(|error| DbError::Key(error.to_string()))?;
+        if envelope.version != 1 {
+            return Err(DbError::Key("unsupported key envelope".to_string()));
+        }
+        let salt = STANDARD
+            .decode(envelope.salt)
+            .map_err(|error| DbError::Key(error.to_string()))?;
+        let nonce = STANDARD
+            .decode(envelope.nonce)
+            .map_err(|error| DbError::Key(error.to_string()))?;
+        let wrapped = STANDARD
+            .decode(envelope.wrapped)
+            .map_err(|error| DbError::Key(error.to_string()))?;
+        let kek = derive_kek(&secret, &salt)?;
+        let cipher = Aes256Gcm::new_from_slice(&kek).map_err(|_| DbError::Key("bad key".into()))?;
+        let plain = cipher
+            .decrypt(Nonce::from_slice(&nonce), wrapped.as_ref())
+            .map_err(|_| DbError::Key("the local key could not be unsealed".to_string()))?;
+        let key: [u8; 32] = plain
+            .try_into()
+            .map_err(|_| DbError::Key("bad key length".to_string()))?;
+        return Ok(key);
+    }
+
+    let mut key = [0u8; 32];
+    OsRng.fill_bytes(&mut key);
+    let mut salt = [0u8; 16];
+    OsRng.fill_bytes(&mut salt);
+    let mut nonce = [0u8; 12];
+    OsRng.fill_bytes(&mut nonce);
+
+    let kek = derive_kek(&secret, &salt)?;
+    let cipher = Aes256Gcm::new_from_slice(&kek).map_err(|_| DbError::Key("bad key".into()))?;
+    let wrapped = cipher
+        .encrypt(Nonce::from_slice(&nonce), key.as_slice())
+        .map_err(|_| DbError::Key("the local key could not be sealed".to_string()))?;
+
+    let envelope = KeyEnvelope {
+        version: 1,
+        salt: STANDARD.encode(salt),
+        nonce: STANDARD.encode(nonce),
+        wrapped: STANDARD.encode(wrapped),
+    };
+    fs::write(
+        &key_path,
+        serde_json::to_vec(&envelope).map_err(|error| DbError::Key(error.to_string()))?,
+    )?;
+    Ok(key)
+}
+
+fn apply_schema(conn: &Connection) -> Result<(), DbError> {
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS local_tasks (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            sprint_id TEXT,
+            key TEXT NOT NULL,
+            title TEXT NOT NULL,
+            status TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS pending_worklogs (
+            client_id TEXT PRIMARY KEY,
+            item_id TEXT,
+            sprint_id TEXT,
+            started_at TEXT NOT NULL,
+            ended_at TEXT NOT NULL,
+            duration_seconds INTEGER NOT NULL,
+            comment TEXT,
+            created_at TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            next_attempt_at TEXT,
+            last_error TEXT
+        );
+        CREATE INDEX IF NOT EXISTS ix_pending_worklogs_due
+            ON pending_worklogs (next_attempt_at, created_at);
+
+        CREATE TABLE IF NOT EXISTS pending_screenshots (
+            id TEXT PRIMARY KEY,
+            captured_at TEXT NOT NULL,
+            blob_path TEXT,
+            state TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            next_attempt_at TEXT,
+            last_error TEXT
+        );
+        CREATE INDEX IF NOT EXISTS ix_pending_screenshots_due
+            ON pending_screenshots (next_attempt_at, captured_at);
+
+        CREATE TABLE IF NOT EXISTS sync_state (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        "#,
+    )?;
+    Ok(())
+}
+
+impl LocalStore {
+    pub fn open() -> Result<Self, DbError> {
+        let dir = data_dir();
+        fs::create_dir_all(&dir)?;
+        let path = dir.join(DB_FILE);
+        let key = load_or_create_key(&dir)?;
+
+        let conn = Connection::open(&path)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.pragma_update(None, "key", format!("x'{}'", hex_bytes(&key)))?;
+        conn.pragma_update(None, "cipher_memory_security", "ON")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+
+        // Fail fast when the key is wrong or the file is corrupt.
+        conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
+            row.get::<_, i64>(0)
+        })?;
+
+        let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < SCHEMA_VERSION {
+            apply_schema(&conn)?;
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        }
+
+        Ok(Self { path, conn })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn set_sync_state(&self, key: &str, value: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT INTO sync_state (key, value, updated_at) VALUES (?1, ?2, datetime('now'))
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            (key, value),
+        )?;
+        Ok(())
+    }
+
+    pub fn sync_state(&self, key: &str) -> Result<Option<String>, DbError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT value FROM sync_state WHERE key = ?1")?;
+        let mut rows = statement.query([key])?;
+        Ok(rows
+            .next()?
+            .map(|row| row.get::<_, String>(0))
+            .transpose()?)
+    }
+
+    pub fn status(&self) -> Result<StoreStatus, DbError> {
+        let count = |table: &str| -> Result<i64, DbError> {
+            Ok(self
+                .conn
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })?)
+        };
+        let schema_version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let bytes = fs::metadata(&self.path).map(|meta| meta.len()).unwrap_or(0);
+
+        Ok(StoreStatus {
+            path: self.path.display().to_string(),
+            schema_version,
+            tasks: count("local_tasks")?,
+            pending_worklogs: count("pending_worklogs")?,
+            pending_screenshots: count("pending_screenshots")?,
+            bytes,
+            encrypted: plain_open_fails(&self.path),
+        })
+    }
+}
+
+/// True when a plain SQLite connection cannot read the file, i.e. SQLCipher is active.
+pub fn plain_open_fails(path: &Path) -> bool {
+    match Connection::open(path) {
+        Ok(conn) => conn
+            .query_row("SELECT count(*) FROM sqlite_master", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .is_err(),
+        Err(_) => true,
+    }
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{load_or_create_key, plain_open_fails, LocalStore};
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::fs;
+
+    #[test]
+    fn encrypted_store_round_trip() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::env::set_var("NEATSPRINT_DATA_DIR", dir.path());
+        std::env::set_var("NEATSPRINT_DB_SECRET_B64", STANDARD.encode([7u8; 32]));
+
+        let store = LocalStore::open().expect("open store");
+        store.set_sync_state("cursor", "42").expect("write state");
+        let status = store.status().expect("status");
+        assert_eq!(status.schema_version, 1);
+        assert!(status.encrypted, "plain SQLite must not read the file");
+        drop(store);
+
+        let reopened = LocalStore::open().expect("reopen store");
+        assert_eq!(
+            reopened
+                .sync_state("cursor")
+                .expect("read state")
+                .as_deref(),
+            Some("42")
+        );
+        drop(reopened);
+
+        let db_path = dir.path().join("agent.db");
+        let bytes = fs::read(&db_path).expect("read db");
+        assert!(
+            !bytes
+                .windows(b"local_tasks".len())
+                .any(|w| w == b"local_tasks"),
+            "schema names must not appear in the raw file"
+        );
+
+        let key = load_or_create_key(dir.path()).expect("load key");
+        let hex = key
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let envelope = fs::read(dir.path().join("db.key")).expect("read envelope");
+        assert!(
+            !envelope.windows(hex.len()).any(|w| w == hex.as_bytes()),
+            "the database key must never be stored unwrapped"
+        );
+
+        assert!(plain_open_fails(&db_path));
+    }
+}

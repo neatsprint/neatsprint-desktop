@@ -84,6 +84,14 @@ pub async fn signed_probe() -> Result<usize, String> {
     Ok(value.as_array().map(Vec::len).unwrap_or(0))
 }
 
+/// Encrypted local store: path, schema version, counts and encryption check.
+#[tauri::command]
+pub fn db_status() -> Result<crate::db::StoreStatus, String> {
+    crate::db::LocalStore::open()
+        .and_then(|store| store.status())
+        .map_err(|error| error.to_string())
+}
+
 /// Forget the local tokens (the device key pair stays in the keychain).
 #[tauri::command]
 pub fn sign_out() -> Result<(), String> {

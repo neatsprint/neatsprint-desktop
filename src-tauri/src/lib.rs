@@ -40,6 +40,7 @@ pub fn run() {
             commands::device_status,
             commands::connect,
             commands::signed_probe,
+            commands::db_status,
             commands::sign_out
         ])
         .run(tauri::generate_context!())
