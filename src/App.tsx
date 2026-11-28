@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useState } from "react";
 
+import appIcon from "./assets/app-icon.png";
+
 type AgentStatus = {
   version: string;
   apiBase: string;
@@ -33,6 +35,28 @@ type TimerSnapshot = {
   queuedWorklogs: number;
 };
 
+type CachedTask = {
+  id: string;
+  projectId: string;
+  sprintId: string | null;
+  key: string;
+  title: string;
+  status: string;
+  updatedAt: string;
+};
+
+const STATUS_LABELS: Record<string, string> = {
+  TODO: "To do",
+  IN_PROGRESS: "In progress",
+  IN_REVIEW: "Review",
+  BLOCKED: "Blocked",
+  DONE: "Done",
+};
+
+function statusLabel(status: string): string {
+  return STATUS_LABELS[status] ?? status;
+}
+
 function clock(totalSeconds: number): string {
   const seconds = Math.max(0, Math.floor(totalSeconds));
   const pad = (value: number) => String(value).padStart(2, "0");
@@ -53,17 +77,22 @@ export default function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const [store, setStore] = useState<DbStatus | null>(null);
   const [timer, setTimer] = useState<TimerSnapshot | null>(null);
+  const [tasks, setTasks] = useState<CachedTask[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const [agent, identity, database] = await Promise.all([
+      const [agent, identity, database, cached] = await Promise.all([
         invoke<AgentStatus>("agent_status"),
         invoke<DeviceStatus>("device_status"),
         invoke<DbStatus>("db_status"),
+        invoke<CachedTask[]>("cached_tasks"),
       ]);
       setStatus(agent);
       setDevice(identity);
       setStore(database);
+      setTasks(cached);
+      setSelectedId((current) => current ?? cached[0]?.id ?? null);
     } catch (reason) {
       setError(String(reason));
     }
@@ -90,12 +119,32 @@ export default function App() {
     };
   }, []);
 
+  async function refreshTasks() {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const count = await invoke<number>("sync_tasks");
+      const cached = await invoke<CachedTask[]>("cached_tasks");
+      setTasks(cached);
+      setSelectedId((current) => current ?? cached[0]?.id ?? null);
+      setNotice(`${count} assigned task${count === 1 ? "" : "s"} synced.`);
+      setStore(await invoke<DbStatus>("db_status"));
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function timerAction(action: "start" | "pause" | "resume" | "stop") {
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const next = await invoke<TimerSnapshot>(`timer_${action}`);
+      const next = await invoke<TimerSnapshot>(`timer_${action}`, {
+        itemId: action === "start" ? selectedId : null,
+      });
       setTimer(next);
       if (action === "stop") {
         setNotice("Timer stopped; the entry is queued for sync.");
@@ -151,11 +200,12 @@ export default function App() {
   }
 
   const signedIn = device?.signedIn ?? false;
+  const selected = tasks.find((task) => task.id === selectedId) ?? null;
 
   return (
     <main className="shell">
       <header className="brand">
-        <span className="mark">N</span>
+        <img src={appIcon} alt="" className="mark-image" />
         <div>
           <h1>NeatSprint Agent</h1>
           <p>Time tracking that respects your privacy.</p>
@@ -243,10 +293,48 @@ export default function App() {
         )}
       </section>
 
+      <section className="card" aria-labelledby="tasks-heading">
+        <div className="card-head">
+          <h2 id="tasks-heading">My tasks</h2>
+          <button type="button" onClick={() => void refreshTasks()} disabled={busy}>
+            {busy ? "Syncing…" : "Refresh"}
+          </button>
+        </div>
+        {tasks.length > 0 ? (
+          <ul className="task-list">
+            {tasks.map((task) => (
+              <li key={task.id}>
+                <button
+                  type="button"
+                  onClick={() => setSelectedId(task.id)}
+                  aria-pressed={task.id === selectedId}
+                  className={`task-row${task.id === selectedId ? " active" : ""}`}
+                >
+                  <span className="mono task-key">{task.key}</span>
+                  <span className="task-title">{task.title}</span>
+                  <span className={`task-status status-${task.status.toLowerCase()}`}>
+                    {statusLabel(task.status)}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="muted">
+            {signedIn
+              ? "Refresh to pull your assigned tasks."
+              : "Connect this device to sync tasks."}
+          </p>
+        )}
+      </section>
+
       <section className="card" aria-labelledby="timer-heading">
         <h2 id="timer-heading">Timer</h2>
         {timer ? (
           <>
+            <p className="muted">
+              {selected ? `${selected.key} · ${selected.title}` : "No task selected"}
+            </p>
             <p className="timer-clock">{clock(timer.elapsedSeconds)}</p>
             <p className="muted">
               {timer.state === "running"

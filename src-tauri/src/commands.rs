@@ -115,6 +115,28 @@ pub async fn signed_probe() -> Result<usize, String> {
     Ok(value.as_array().map(Vec::len).unwrap_or(0))
 }
 
+/// Pull the signed-in user's tasks and cache them in SQLCipher.
+#[tauri::command]
+pub async fn sync_tasks() -> Result<usize, String> {
+    let client = ApiClient::from_env();
+    let tasks = client.fetch_my_tasks().await.map_err(message)?;
+    let count = tasks.len();
+    db::with_store(|store| {
+        for task in &tasks {
+            store.upsert_task(task)?;
+        }
+        Ok(())
+    })
+    .map_err(|error| error.to_string())?;
+    Ok(count)
+}
+
+/// Cached tasks for the quick switch, ordered by status.
+#[tauri::command]
+pub fn cached_tasks() -> Result<Vec<crate::db::CachedTask>, String> {
+    db::with_store(|store| store.tasks()).map_err(|error| error.to_string())
+}
+
 /// Encrypted local store: path, schema version, counts and encryption check.
 #[tauri::command]
 pub fn db_status() -> Result<crate::db::StoreStatus, String> {

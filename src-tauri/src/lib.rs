@@ -42,6 +42,8 @@ pub fn run() {
             commands::connect,
             commands::signed_probe,
             commands::db_status,
+            commands::sync_tasks,
+            commands::cached_tasks,
             commands::timer_status,
             commands::timer_start,
             commands::timer_pause,

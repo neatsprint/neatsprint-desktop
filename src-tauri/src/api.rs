@@ -3,6 +3,7 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::db::CachedTask;
 use crate::device::{DeviceError, DeviceIdentity, DeviceRecord, TokenPair};
 
 #[derive(Debug, Clone)]
@@ -202,5 +203,56 @@ impl ApiClient {
             .send()
             .await?;
         self.succeed(response).await
+    }
+
+    /// Every task assigned to the signed-in user, across projects.
+    pub async fn fetch_my_tasks(&self) -> Result<Vec<CachedTask>, DeviceError> {
+        #[derive(Deserialize)]
+        struct Profile {
+            id: String,
+        }
+        #[derive(Deserialize)]
+        struct Project {
+            id: String,
+        }
+        #[derive(Deserialize)]
+        struct Item {
+            id: String,
+            sprint_id: Option<String>,
+            key: String,
+            title: String,
+            status: String,
+            assignee_id: Option<String>,
+        }
+
+        let me: Profile = serde_json::from_value(self.signed_get("/auth/me").await?)
+            .map_err(|error| DeviceError::Api(format!("unexpected profile: {error}")))?;
+        let projects: Vec<Project> =
+            serde_json::from_value(self.signed_get("/tasks/projects").await?)
+                .map_err(|error| DeviceError::Api(format!("unexpected projects: {error}")))?;
+
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut tasks = Vec::new();
+        for project in projects {
+            let items: Vec<Item> = serde_json::from_value(
+                self.signed_get(&format!("/tasks/projects/{}/backlog", project.id))
+                    .await?,
+            )
+            .map_err(|error| DeviceError::Api(format!("unexpected backlog: {error}")))?;
+            for item in items {
+                if item.assignee_id.as_deref() == Some(me.id.as_str()) {
+                    tasks.push(CachedTask {
+                        id: item.id,
+                        project_id: project.id.clone(),
+                        sprint_id: item.sprint_id,
+                        key: item.key,
+                        title: item.title,
+                        status: item.status,
+                        updated_at: now.clone(),
+                    });
+                }
+            }
+        }
+        Ok(tasks)
     }
 }

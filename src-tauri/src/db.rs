@@ -53,6 +53,18 @@ pub struct StoreStatus {
     pub encrypted: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CachedTask {
+    pub id: String,
+    pub project_id: String,
+    pub sprint_id: Option<String>,
+    pub key: String,
+    pub title: String,
+    pub status: String,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct KeyEnvelope {
     version: u8,
@@ -311,6 +323,59 @@ impl LocalStore {
             })?)
     }
 
+    /// Insert or refresh a task pulled from the server.
+    pub fn upsert_task(&self, task: &CachedTask) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT INTO local_tasks (id, project_id, sprint_id, key, title, status, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+                project_id = excluded.project_id,
+                sprint_id = excluded.sprint_id,
+                key = excluded.key,
+                title = excluded.title,
+                status = excluded.status,
+                updated_at = excluded.updated_at",
+            rusqlite::params![
+                task.id,
+                task.project_id,
+                task.sprint_id,
+                task.key,
+                task.title,
+                task.status,
+                task.updated_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Cached tasks ordered for quick switching: active work first, Done last.
+    pub fn tasks(&self) -> Result<Vec<CachedTask>, DbError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, project_id, sprint_id, key, title, status, updated_at
+             FROM local_tasks
+             ORDER BY CASE status
+                 WHEN 'IN_PROGRESS' THEN 0
+                 WHEN 'TODO' THEN 1
+                 WHEN 'IN_REVIEW' THEN 2
+                 WHEN 'BLOCKED' THEN 3
+                 WHEN 'DONE' THEN 4
+                 ELSE 5 END,
+             key",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(CachedTask {
+                id: row.get(0)?,
+                project_id: row.get(1)?,
+                sprint_id: row.get(2)?,
+                key: row.get(3)?,
+                title: row.get(4)?,
+                status: row.get(5)?,
+                updated_at: row.get(6)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
     pub fn status(&self) -> Result<StoreStatus, DbError> {
         let count = |table: &str| -> Result<i64, DbError> {
             Ok(self
@@ -393,6 +458,47 @@ mod tests {
                 .as_deref(),
             Some("42")
         );
+
+        for (id, key, status) in [
+            ("t1", "AUTH-1", "TODO"),
+            ("t2", "AUTH-2", "IN_PROGRESS"),
+            ("t3", "AUTH-3", "DONE"),
+        ] {
+            reopened
+                .upsert_task(&super::CachedTask {
+                    id: id.to_string(),
+                    project_id: "project".to_string(),
+                    sprint_id: None,
+                    key: key.to_string(),
+                    title: format!("Task {key}"),
+                    status: status.to_string(),
+                    updated_at: "2026-11-28T00:00:00Z".to_string(),
+                })
+                .expect("upsert task");
+        }
+        let ordered = reopened.tasks().expect("list tasks");
+        assert_eq!(
+            ordered
+                .iter()
+                .map(|task| task.key.as_str())
+                .collect::<Vec<_>>(),
+            ["AUTH-2", "AUTH-1", "AUTH-3"],
+            "in progress, to do, then done"
+        );
+
+        // Upserting the same id updates status instead of duplicating.
+        reopened
+            .upsert_task(&super::CachedTask {
+                id: "t1".to_string(),
+                project_id: "project".to_string(),
+                sprint_id: None,
+                key: "AUTH-1".to_string(),
+                title: "Task AUTH-1".to_string(),
+                status: "DONE".to_string(),
+                updated_at: "2026-11-29T00:00:00Z".to_string(),
+            })
+            .expect("update task");
+        assert_eq!(reopened.tasks().expect("list tasks").len(), 3);
         drop(reopened);
 
         let db_path = dir.path().join("agent.db");
