@@ -84,6 +84,22 @@ pub trait ScreenSource {
 // Windows implementation
 // ---------------------------------------------------------------------------
 
+#[cfg(not(windows))]
+pub struct WindowsSource;
+
+#[cfg(not(windows))]
+impl ScreenSource for WindowsSource {
+    fn monitors(&self) -> Result<Vec<MonitorInfo>, CaptureError> {
+        Ok(Vec::new())
+    }
+
+    fn capture(&self, _monitor: &MonitorInfo) -> Result<Vec<u8>, CaptureError> {
+        Err(CaptureError::Source(
+            "screen capture is not implemented on this platform yet".to_string(),
+        ))
+    }
+}
+
 #[cfg(windows)]
 pub struct WindowsSource;
 

@@ -49,6 +49,26 @@ src-tauri/    Rust core: tray, IPC commands, and module stubs for M3-T23..T29
 The updater plugin is intentionally absent until `M3-T32`; it needs a real signing key and
 endpoints rather than a placeholder.
 
+## Installers, signing and updates
+
+```powershell
+npx tauri build
+# MSI:   src-tauri/target/release/bundle/msi/*.msi
+# NSIS:  src-tauri/target/release/bundle/nsis/*-setup.exe
+# .sig files for the signed updater
+```
+
+- **Updater keys**: `keys/updater.key` + `.pub` (git-ignored). Regenerate with
+  `npx tauri signer generate -w keys/updater.key -p <password> --ci` and paste the public key into
+  `tauri.conf.json` (`plugins.updater.pubkey`). Builds produce `.sig` files when
+  `TAURI_SIGNING_PRIVATE_KEY` (or `..._PATH`) and `..._PASSWORD` are set.
+- **Dev code-signing**: `./scripts/dev-sign.ps1 -File <artifact>` creates a self-signed
+  `CN=NeatSprint Dev` certificate in `Cert:\CurrentUser\My`, exports the PFX to `keys/`, and signs
+  the artifact with `signtool`. Production certificates and notarisation are provided by the owner.
+- **macOS**: `.github/workflows/macos.yml` performs an unsigned debug build on `macos-latest`.
+- **Update endpoint**: `tauri.conf.json` points at a local static server
+  (`http://localhost:8080/updates/...`); point it at the release host when the update server exists.
+
 ## Planned stack
 
 | Component      | Choice                                             |
