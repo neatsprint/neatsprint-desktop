@@ -116,12 +116,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let store = LocalStore::open_with(dir.path(), &SECRET).expect("open store");
         let diagnostics = collect(&store).expect("diagnostics");
-        assert_eq!(diagnostics.schema_version, 1);
+        assert_eq!(diagnostics.schema_version, crate::db::SCHEMA_VERSION);
         assert!(diagnostics.database_encrypted);
         assert_eq!(diagnostics.device_state, "active");
         let text = render(&diagnostics);
         assert!(text.contains("NeatSprint Agent"));
-        assert!(text.contains("schema v1"));
+        assert!(text.contains(&format!("schema v{}", crate::db::SCHEMA_VERSION)));
     }
 
     #[test]

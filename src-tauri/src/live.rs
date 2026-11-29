@@ -153,14 +153,15 @@ pub async fn retry_pending_stop(client: &ApiClient) {
     }
 }
 
-/// Upload encrypted captures for the active monitoring session.
-pub async fn upload_pending(client: &ApiClient) -> usize {
-    let monitor = crate::db::with_store(|store| Ok(get(store, K_MONITOR)))
+/// The monitoring session id for the current live timer, if any.
+pub fn current_monitor_session() -> Option<String> {
+    crate::db::with_store(|store| Ok(get(store, K_MONITOR)))
         .ok()
-        .flatten();
-    let Some(monitor) = monitor else {
-        return 0;
-    };
+        .flatten()
+}
+
+/// Upload encrypted captures for their own (possibly stopped) monitoring session.
+pub async fn upload_pending(client: &ApiClient) -> usize {
     let Some(device) = crate::device::stored_device_id().ok().flatten() else {
         return 0;
     };
@@ -169,7 +170,12 @@ pub async fn upload_pending(client: &ApiClient) -> usize {
         .unwrap_or_default();
 
     let mut uploaded = 0;
-    for (id, captured_at, path, attempts) in rows {
+    for (id, captured_at, path, attempts, session_id) in rows {
+        // Captures taken before v2 rows may not carry a session; fall back to the
+        // active one while the timer still runs.
+        let Some(monitor) = session_id.or_else(current_monitor_session) else {
+            continue;
+        };
         let mark = |error: &str| {
             let next = Utc::now() + crate::sync::backoff(attempts + 1);
             let _ = crate::db::with_store(|store| {

@@ -137,7 +137,13 @@ mod tests {
         let path = dir.join(format!("{id}.bin"));
         fs::write(&path, &blob).expect("write blob");
         store
-            .insert_screenshot(&id, captured_at, &path.display().to_string(), "ENCRYPTED")
+            .insert_screenshot(
+                &id,
+                captured_at,
+                &path.display().to_string(),
+                "ENCRYPTED",
+                None,
+            )
             .expect("row");
         id
     }

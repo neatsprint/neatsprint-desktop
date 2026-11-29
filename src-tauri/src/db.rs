@@ -21,7 +21,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::device::KEYCHAIN_SERVICE;
 
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
+/// One queued capture: id, captured_at, blob path, attempts, monitoring session.
+pub type DueScreenshot = (String, String, String, i64, Option<String>);
 const WRAP_SECRET_ENTRY: &str = "db-wrap-secret";
 const DB_FILE: &str = "agent.db";
 const KEY_FILE: &str = "db.key";
@@ -229,6 +231,7 @@ fn apply_schema(conn: &Connection) -> Result<(), DbError> {
             captured_at TEXT NOT NULL,
             blob_path TEXT,
             state TEXT NOT NULL,
+            session_id TEXT,
             attempts INTEGER NOT NULL DEFAULT 0,
             next_attempt_at TEXT,
             last_error TEXT
@@ -243,6 +246,19 @@ fn apply_schema(conn: &Connection) -> Result<(), DbError> {
         );
         "#,
     )?;
+    // v2: captures remember their monitoring session so offline uploads can use it
+    // after the timer stopped and the active-session key was cleared.
+    let columns: Vec<String> = {
+        let mut statement = conn.prepare("PRAGMA table_info(pending_screenshots)")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+        rows.filter_map(Result::ok).collect()
+    };
+    if !columns.iter().any(|name| name == "session_id") {
+        conn.execute(
+            "ALTER TABLE pending_screenshots ADD COLUMN session_id TEXT",
+            [],
+        )?;
+    }
     Ok(())
 }
 
@@ -413,12 +429,14 @@ impl LocalStore {
         captured_at: &str,
         blob_path: &str,
         state: &str,
+        session_id: Option<&str>,
     ) -> Result<(), DbError> {
         self.conn.execute(
-            "INSERT INTO pending_screenshots (id, captured_at, blob_path, state, attempts)
-             VALUES (?1, ?2, ?3, ?4, 0)
-             ON CONFLICT(id) DO UPDATE SET state = excluded.state, blob_path = excluded.blob_path",
-            (id, captured_at, blob_path, state),
+            "INSERT INTO pending_screenshots (id, captured_at, blob_path, state, session_id, attempts)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0)
+             ON CONFLICT(id) DO UPDATE SET state = excluded.state, blob_path = excluded.blob_path,
+                                           session_id = excluded.session_id",
+            (id, captured_at, blob_path, state, session_id),
         )?;
         Ok(())
     }
@@ -450,14 +468,11 @@ impl LocalStore {
         Ok(())
     }
 
-    /// Encrypted frames whose retry time has arrived: (id, captured_at, path, attempts).
-    pub fn due_screenshots(
-        &self,
-        now: &str,
-        limit: usize,
-    ) -> Result<Vec<(String, String, String, i64)>, DbError> {
+    /// Encrypted frames whose retry time has arrived:
+    /// (id, captured_at, path, attempts, session_id).
+    pub fn due_screenshots(&self, now: &str, limit: usize) -> Result<Vec<DueScreenshot>, DbError> {
         let mut statement = self.conn.prepare(
-            "SELECT id, captured_at, COALESCE(blob_path, ''), attempts
+            "SELECT id, captured_at, COALESCE(blob_path, ''), attempts, session_id
              FROM pending_screenshots
              WHERE state = 'ENCRYPTED'
                AND (next_attempt_at IS NULL OR next_attempt_at <= ?1)
@@ -465,7 +480,13 @@ impl LocalStore {
              LIMIT ?2",
         )?;
         let rows = statement.query_map((now, limit as i64), |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
@@ -620,7 +641,7 @@ mod tests {
         let store = LocalStore::open_with(dir.path(), &secret).expect("open store");
         store.set_sync_state("cursor", "42").expect("write state");
         let status = store.status().expect("status");
-        assert_eq!(status.schema_version, 1);
+        assert_eq!(status.schema_version, super::SCHEMA_VERSION);
         assert!(status.encrypted, "plain SQLite must not read the file");
         drop(store);
 

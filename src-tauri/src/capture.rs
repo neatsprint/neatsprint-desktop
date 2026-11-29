@@ -373,6 +373,7 @@ pub fn capture_once(
     store: &LocalStore,
     source: &dyn ScreenSource,
     ids: &[String],
+    session_id: Option<&str>,
 ) -> Result<Vec<CaptureResult>, CaptureError> {
     let dir = captures_dir(store);
     fs::create_dir_all(&dir)?;
@@ -385,7 +386,13 @@ pub fn capture_once(
         let id = Uuid::new_v4().to_string();
         let path = dir.join(format!("{id}.bin"));
         fs::write(&path, &blob)?;
-        store.insert_screenshot(&id, &now, &path.display().to_string(), "ENCRYPTED")?;
+        store.insert_screenshot(
+            &id,
+            &now,
+            &path.display().to_string(),
+            "ENCRYPTED",
+            session_id,
+        )?;
         store.set_sync_state(KEY_LAST_AT, &now)?;
         crate::transparency::log(
             "capture.created",
@@ -469,7 +476,12 @@ pub fn ensure_dpi_awareness() {}
 /// Capture once using the platform source and the stored monitor selection.
 pub fn capture_now(store: &LocalStore) -> Result<Vec<CaptureResult>, CaptureError> {
     let settings = load_settings(store)?;
-    capture_once(store, &WindowsSource, &settings.monitor_ids)
+    capture_once(
+        store,
+        &WindowsSource,
+        &settings.monitor_ids,
+        crate::live::current_monitor_session().as_deref(),
+    )
 }
 
 /// Mark a capture deleted; `cleanup` removes the row and blob.
@@ -480,7 +492,7 @@ pub fn mark_deleted(store: &LocalStore, id: &str, captured_at: &str) -> Result<(
         .find(|(row_id, _, _)| row_id == id)
         .map(|(_, path, _)| path)
         .unwrap_or_default();
-    store.insert_screenshot(id, captured_at, &path, "DELETED")?;
+    store.insert_screenshot(id, captured_at, &path, "DELETED", None)?;
     Ok(())
 }
 
@@ -521,8 +533,13 @@ pub fn spawn_worker() {
                     }
                 }
 
-                capture_once(store, &WindowsSource, &settings.monitor_ids)
-                    .map_err(|error| DbError::Key(error.to_string()))?;
+                capture_once(
+                    store,
+                    &WindowsSource,
+                    &settings.monitor_ids,
+                    crate::live::current_monitor_session().as_deref(),
+                )
+                .map_err(|error| DbError::Key(error.to_string()))?;
                 let delay = next_delay(&settings, &mut rng);
                 let next = now + chrono::Duration::from_std(delay).unwrap_or_default();
                 store.set_sync_state(KEY_NEXT_AT, &next.to_rfc3339())?;
@@ -614,7 +631,7 @@ mod tests {
 
         while simulated < end {
             if simulated >= next {
-                let frames = super::capture_once(&store, &MockSource, &[]).expect("capture");
+                let frames = super::capture_once(&store, &MockSource, &[], None).expect("capture");
                 captures += frames.len();
                 next =
                     simulated + ChronoDuration::from_std(next_delay(&settings, &mut rng)).unwrap();
@@ -636,7 +653,7 @@ mod tests {
         // Mark one deleted, then clean up: its file and row disappear.
         let (first_id, first_path, _) = rows[0].clone();
         store
-            .insert_screenshot(&first_id, "now", &first_path, "DELETED")
+            .insert_screenshot(&first_id, "now", &first_path, "DELETED", None)
             .expect("mark deleted");
         let (removed_files, removed_rows) = cleanup(&store).expect("cleanup");
         assert_eq!(removed_rows, 1);
