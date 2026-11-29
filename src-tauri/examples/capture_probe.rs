@@ -30,7 +30,7 @@ fn main() {
     );
 
     let results = db::with_store(|store| {
-        capture::capture_now(store).map_err(|error| DbError::Key(error.to_string()))
+        capture::capture_now(store, None).map_err(|error| DbError::Key(error.to_string()))
     })
     .expect("capture");
 

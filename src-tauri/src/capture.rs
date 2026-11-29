@@ -474,14 +474,12 @@ pub fn ensure_dpi_awareness() {
 pub fn ensure_dpi_awareness() {}
 
 /// Capture once using the platform source and the stored monitor selection.
-pub fn capture_now(store: &LocalStore) -> Result<Vec<CaptureResult>, CaptureError> {
+pub fn capture_now(
+    store: &LocalStore,
+    session_id: Option<&str>,
+) -> Result<Vec<CaptureResult>, CaptureError> {
     let settings = load_settings(store)?;
-    capture_once(
-        store,
-        &WindowsSource,
-        &settings.monitor_ids,
-        crate::live::current_monitor_session().as_deref(),
-    )
+    capture_once(store, &WindowsSource, &settings.monitor_ids, session_id)
 }
 
 /// Mark a capture deleted; `cleanup` removes the row and blob.
@@ -502,6 +500,8 @@ pub fn spawn_worker() {
         let mut rng = rand::thread_rng();
         loop {
             std::thread::sleep(Duration::from_secs(5));
+            // Read the session before taking the store lock: with_store is not re-entrant.
+            let monitor = crate::live::current_monitor_session();
             let outcome = crate::db::with_store(|store| {
                 let settings =
                     load_settings(store).map_err(|error| DbError::Key(error.to_string()))?;
@@ -537,7 +537,7 @@ pub fn spawn_worker() {
                     store,
                     &WindowsSource,
                     &settings.monitor_ids,
-                    crate::live::current_monitor_session().as_deref(),
+                    monitor.as_deref(),
                 )
                 .map_err(|error| DbError::Key(error.to_string()))?;
                 let delay = next_delay(&settings, &mut rng);

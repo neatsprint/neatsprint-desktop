@@ -146,8 +146,9 @@ pub fn capture_status() -> Result<crate::capture::CaptureStatus, String> {
 
 #[tauri::command]
 pub fn capture_now() -> Result<Vec<crate::capture::CaptureResult>, String> {
+    let monitor = crate::live::current_monitor_session();
     db::with_store(|store| {
-        crate::capture::capture_now(store)
+        crate::capture::capture_now(store, monitor.as_deref())
             .map_err(|error| crate::db::DbError::Key(error.to_string()))
     })
     .map_err(|error| error.to_string())

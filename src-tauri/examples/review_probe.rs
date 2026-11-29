@@ -10,7 +10,7 @@ fn main() {
     capture::ensure_dpi_awareness();
 
     let frames = db::with_store(|store| {
-        capture::capture_now(store).map_err(|error| DbError::Key(error.to_string()))
+        capture::capture_now(store, None).map_err(|error| DbError::Key(error.to_string()))
     })
     .expect("capture");
     println!("captured {} frame(s)", frames.len());
