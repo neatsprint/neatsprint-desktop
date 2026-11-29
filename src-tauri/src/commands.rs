@@ -220,6 +220,17 @@ pub fn sync_status() -> Result<crate::sync::SyncStatus, String> {
     db::with_store(crate::sync::status).map_err(|error| error.to_string())
 }
 
+/// Every event sent to the server, read straight from the local file.
+#[tauri::command]
+pub fn transparency_tail(limit: Option<usize>) -> Vec<String> {
+    crate::transparency::tail(limit.unwrap_or(20))
+}
+
+#[tauri::command]
+pub fn transparency_path() -> String {
+    crate::transparency::log_path().display().to_string()
+}
+
 /// Push queued worklogs and refresh tasks now.
 #[tauri::command]
 pub async fn sync_now() -> Result<crate::sync::SyncReport, String> {

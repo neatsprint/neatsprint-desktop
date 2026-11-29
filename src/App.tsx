@@ -132,10 +132,12 @@ export default function App() {
   const [captures, setCaptures] = useState<CaptureItem[]>([]);
   const [previews, setPreviews] = useState<Record<string, string>>({});
   const [sync, setSync] = useState<SyncStatus | null>(null);
+  const [transparency, setTransparency] = useState<string[]>([]);
+  const [logPath, setLogPath] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const [agent, identity, database, cached, capturesStatus, pending, syncStatus] =
+      const [agent, identity, database, cached, capturesStatus, pending, syncStatus, log, path] =
         await Promise.all([
           invoke<AgentStatus>("agent_status"),
           invoke<DeviceStatus>("device_status"),
@@ -144,6 +146,8 @@ export default function App() {
           invoke<CaptureStatus>("capture_status"),
           invoke<CaptureItem[]>("captures_list"),
           invoke<SyncStatus>("sync_status"),
+          invoke<string[]>("transparency_tail", { limit: 6 }),
+          invoke<string>("transparency_path"),
         ]);
       setStatus(agent);
       setDevice(identity);
@@ -152,6 +156,8 @@ export default function App() {
       setCapture(capturesStatus);
       setCaptures(pending);
       setSync(syncStatus);
+      setTransparency(log);
+      setLogPath(path);
       setSelectedId((current) => current ?? cached[0]?.id ?? null);
     } catch (reason) {
       setError(String(reason));
@@ -323,6 +329,14 @@ export default function App() {
       setError(String(reason));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function refreshTransparency() {
+    try {
+      setTransparency(await invoke<string[]>("transparency_tail", { limit: 6 }));
+    } catch (reason) {
+      setError(String(reason));
     }
   }
 
@@ -704,6 +718,25 @@ export default function App() {
         <p className="muted">
           Worklogs retry with backoff (30 s, 2 min, 10 min, then hourly); duplicates are removed
           once the server confirms them.
+        </p>
+      </section>
+
+      <section className="card" aria-labelledby="transparency-heading">
+        <div className="card-head">
+          <h2 id="transparency-heading">Transparency log</h2>
+          <button type="button" onClick={() => void refreshTransparency()} disabled={busy}>
+            Refresh
+          </button>
+        </div>
+        <p className="mono muted">{logPath ?? "…"}</p>
+        {transparency.length > 0 ? (
+          <pre className="log-tail">{transparency.join("\n")}</pre>
+        ) : (
+          <p className="muted">No events recorded yet.</p>
+        )}
+        <p className="muted">
+          Every request sent to the server, and every capture created or deleted, is written here in
+          plain text. No tokens, bodies or image data are recorded.
         </p>
       </section>
 

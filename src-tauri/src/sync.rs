@@ -95,6 +95,14 @@ pub async fn run_once(client: &ApiClient) -> SyncReport {
                 Ok(ack) => {
                     report.pushed = ack.created.len();
                     report.skipped = ack.skipped.len();
+                    crate::transparency::log(
+                        "sync.push",
+                        serde_json::json!({
+                            "pushed": report.pushed,
+                            "skipped": report.skipped,
+                            "failed": 0,
+                        }),
+                    );
                     let ids: Vec<String> = batch.iter().map(|row| row.client_id.clone()).collect();
                     let _ = crate::db::with_store(|store| {
                         for id in &ids {
@@ -107,6 +115,14 @@ pub async fn run_once(client: &ApiClient) -> SyncReport {
                 }
                 Err(error) => {
                     let message = error.to_string();
+                    crate::transparency::log(
+                        "sync.push",
+                        serde_json::json!({
+                            "pushed": 0,
+                            "failed": batch.len(),
+                            "error": message,
+                        }),
+                    );
                     let _ = crate::db::with_store(|store| {
                         for row in &batch {
                             let attempts = row.attempts + 1;
@@ -133,6 +149,7 @@ pub async fn run_once(client: &ApiClient) -> SyncReport {
     match client.fetch_my_tasks().await {
         Ok(tasks) => {
             report.tasks = tasks.len();
+            crate::transparency::log("sync.pull", serde_json::json!({ "tasks": report.tasks }));
             let _ = crate::db::with_store(|store| {
                 for task in &tasks {
                     store.upsert_task(task)?;

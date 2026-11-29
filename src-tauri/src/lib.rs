@@ -13,6 +13,7 @@ mod idle;
 pub mod review;
 pub mod sync;
 pub mod timer;
+pub mod transparency;
 mod tray;
 
 pub fn run() {
@@ -58,6 +59,8 @@ pub fn run() {
             commands::sync_policy,
             commands::sync_status,
             commands::sync_now,
+            commands::transparency_tail,
+            commands::transparency_path,
             commands::timer_status,
             commands::timer_start,
             commands::timer_pause,

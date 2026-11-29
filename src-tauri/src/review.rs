@@ -98,6 +98,7 @@ pub fn delete(store: &LocalStore, id: &str) -> Result<usize, CaptureError> {
         }
     }
     store.delete_screenshot_row(id)?;
+    crate::transparency::log("capture.deleted", serde_json::json!({ "id": id }));
     Ok(store.screenshot_items()?.len())
 }
 

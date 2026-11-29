@@ -371,6 +371,14 @@ pub fn capture_once(
         fs::write(&path, &blob)?;
         store.insert_screenshot(&id, &now, &path.display().to_string(), "ENCRYPTED")?;
         store.set_sync_state(KEY_LAST_AT, &now)?;
+        crate::transparency::log(
+            "capture.created",
+            serde_json::json!({
+                "id": id,
+                "monitor": monitor.name,
+                "bytes": blob.len(),
+            }),
+        );
         results.push(CaptureResult {
             id,
             monitor: monitor.name,

@@ -2,9 +2,11 @@
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::db::CachedTask;
 use crate::device::{DeviceError, DeviceIdentity, DeviceRecord, TokenPair};
+use crate::transparency;
 
 #[derive(Debug, Clone)]
 pub struct ApiClient {
@@ -121,8 +123,9 @@ impl ApiClient {
             .json(&LoginBody { email, password })
             .send()
             .await?;
-        let tokens: TokenPair = self.succeed(response).await?;
-        Ok(tokens)
+        let tokens: Result<TokenPair, DeviceError> = self.succeed(response).await;
+        transparency::log("auth.login", json!({ "ok": tokens.is_ok() }));
+        tokens
     }
 
     pub async fn register_device(
@@ -142,7 +145,9 @@ impl ApiClient {
             })
             .send()
             .await?;
-        self.succeed(response).await
+        let record: Result<DeviceRecord, DeviceError> = self.succeed(response).await;
+        transparency::log("device.register", json!({ "ok": record.is_ok() }));
+        record
     }
 
     pub async fn bind_session(
@@ -167,7 +172,9 @@ impl ApiClient {
             .body(body)
             .send()
             .await?;
-        self.succeed(response).await
+        let bound: Result<TokenPair, DeviceError> = self.succeed(response).await;
+        transparency::log("device.bind", json!({ "ok": bound.is_ok() }));
+        bound
     }
 
     async fn refresh(&self, refresh_token: &str) -> Result<TokenPair, DeviceError> {
@@ -177,7 +184,13 @@ impl ApiClient {
             .json(&serde_json::json!({ "refresh_token": refresh_token }))
             .send()
             .await?;
-        let refreshed: RefreshResponse = self.succeed(response).await?;
+        let status = response.status().as_u16();
+        let refreshed: Result<RefreshResponse, DeviceError> = self.succeed(response).await;
+        transparency::log(
+            "auth.refresh",
+            json!({ "status": status, "ok": refreshed.is_ok() }),
+        );
+        let refreshed = refreshed?;
         Ok(TokenPair {
             access_token: refreshed.access_token,
             refresh_token: refreshed.refresh_token,
@@ -220,7 +233,13 @@ impl ApiClient {
             .header("X-Device-Proof", proof)
             .send()
             .await?;
-        self.succeed(response).await
+        let status = response.status().as_u16();
+        let result: Result<serde_json::Value, DeviceError> = self.succeed(response).await;
+        transparency::log(
+            "api.request",
+            json!({ "method": "GET", "path": path, "status": status, "ok": result.is_ok() }),
+        );
+        result
     }
 
     /// Privacy window and capture policy from Monitoring.
@@ -303,7 +322,13 @@ impl ApiClient {
             .body(body.to_vec())
             .send()
             .await?;
-        self.succeed(response).await
+        let status = response.status().as_u16();
+        let result: Result<serde_json::Value, DeviceError> = self.succeed(response).await;
+        transparency::log(
+            "api.request",
+            json!({ "method": "POST", "path": path, "status": status, "ok": result.is_ok() }),
+        );
+        result
     }
 
     pub async fn signed_post(
