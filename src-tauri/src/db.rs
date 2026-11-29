@@ -65,6 +65,19 @@ pub struct CachedTask {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingWorklog {
+    pub client_id: String,
+    pub item_id: Option<String>,
+    pub sprint_id: Option<String>,
+    pub started_at: String,
+    pub ended_at: String,
+    pub duration_seconds: i64,
+    pub comment: Option<String>,
+    pub attempts: i64,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct KeyEnvelope {
     version: u8,
@@ -324,6 +337,55 @@ impl LocalStore {
                 duration_seconds,
                 comment,
             ),
+        )?;
+        Ok(())
+    }
+
+    /// Worklog rows whose retry time has arrived.
+    pub fn due_worklogs(&self, now: &str, limit: usize) -> Result<Vec<PendingWorklog>, DbError> {
+        let mut statement = self.conn.prepare(
+            "SELECT client_id, item_id, sprint_id, started_at, ended_at,
+                    duration_seconds, comment, attempts
+             FROM pending_worklogs
+             WHERE next_attempt_at IS NULL OR next_attempt_at <= ?1
+             ORDER BY created_at
+             LIMIT ?2",
+        )?;
+        let rows = statement.query_map((now, limit as i64), |row| {
+            Ok(PendingWorklog {
+                client_id: row.get(0)?,
+                item_id: row.get(1)?,
+                sprint_id: row.get(2)?,
+                started_at: row.get(3)?,
+                ended_at: row.get(4)?,
+                duration_seconds: row.get(5)?,
+                comment: row.get(6)?,
+                attempts: row.get(7)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn mark_worklog_attempt(
+        &self,
+        client_id: &str,
+        attempts: i64,
+        next_attempt_at: Option<&str>,
+        error: Option<&str>,
+    ) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE pending_worklogs
+             SET attempts = ?2, next_attempt_at = ?3, last_error = ?4
+             WHERE client_id = ?1",
+            (client_id, attempts, next_attempt_at, error),
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_worklog(&self, client_id: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "DELETE FROM pending_worklogs WHERE client_id = ?1",
+            [client_id],
         )?;
         Ok(())
     }

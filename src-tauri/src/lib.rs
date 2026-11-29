@@ -35,6 +35,7 @@ pub fn run() {
         .setup(|app| {
             capture::ensure_dpi_awareness();
             capture::spawn_worker();
+            sync::spawn_worker();
             tray::install(app.handle())?;
             tray::hide_on_close(app.handle());
             Ok(())
@@ -55,6 +56,8 @@ pub fn run() {
             commands::capture_preview,
             commands::capture_delete,
             commands::sync_policy,
+            commands::sync_status,
+            commands::sync_now,
             commands::timer_status,
             commands::timer_start,
             commands::timer_pause,

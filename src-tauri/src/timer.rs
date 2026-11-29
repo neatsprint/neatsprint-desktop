@@ -96,7 +96,9 @@ fn load(store: &LocalStore) -> Result<Persisted, DbError> {
         started_at: parse_time(store.sync_state(KEY_STARTED)?),
         last_seen: parse_time(store.sync_state(KEY_LAST_SEEN)?),
         accumulated_ms: accumulated.max(0),
-        item_id: store.sync_state(KEY_ITEM)?,
+        item_id: store
+            .sync_state(KEY_ITEM)?
+            .filter(|value| !value.is_empty()),
     })
 }
 

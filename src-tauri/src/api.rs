@@ -48,6 +48,24 @@ struct RefreshResponse {
     refresh_token: String,
 }
 
+#[derive(Debug, Serialize)]
+pub struct SyncEntry {
+    pub client_id: String,
+    pub item_id: Option<String>,
+    pub sprint_id: Option<String>,
+    pub started_at: String,
+    pub ended_at: String,
+    pub duration_seconds: i64,
+    pub source: String,
+    pub comment: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SyncAck {
+    pub created: Vec<String>,
+    pub skipped: Vec<String>,
+}
+
 impl ApiClient {
     pub fn from_env() -> Self {
         let base = std::env::var("NEATSPRINT_API_BASE")
@@ -265,5 +283,57 @@ impl ApiClient {
             }
         }
         Ok(tasks)
+    }
+
+    async fn try_signed_post(
+        &self,
+        identity: &DeviceIdentity,
+        token: &str,
+        path: &str,
+        body: &[u8],
+    ) -> Result<serde_json::Value, DeviceError> {
+        let (device_id, proof) = identity.proof_headers("POST", &self.signed_path(path), body)?;
+        let response = self
+            .http
+            .post(self.url(path))
+            .bearer_auth(token)
+            .header("X-Device-ID", device_id)
+            .header("X-Device-Proof", proof)
+            .header("Content-Type", "application/json")
+            .body(body.to_vec())
+            .send()
+            .await?;
+        self.succeed(response).await
+    }
+
+    pub async fn signed_post(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+    ) -> Result<serde_json::Value, DeviceError> {
+        let identity = DeviceIdentity::load_or_create()?;
+
+        if let Some(token) = crate::device::access_token() {
+            match self.try_signed_post(&identity, &token, path, &body).await {
+                Ok(value) => return Ok(value),
+                Err(DeviceError::Api(ref message)) if message.starts_with("token_expired") => {}
+                Err(error) => return Err(error),
+            }
+        }
+
+        let refresh = crate::device::stored_refresh_token()?
+            .ok_or_else(|| DeviceError::Api("not signed in".to_string()))?;
+        let tokens = self.refresh(&refresh).await?;
+        crate::device::store_tokens(&tokens)?;
+        self.try_signed_post(&identity, &tokens.access_token, path, &body)
+            .await
+    }
+
+    pub async fn sync_worklogs(&self, entries: &[SyncEntry]) -> Result<SyncAck, DeviceError> {
+        let body = serde_json::to_vec(&serde_json::json!({ "entries": entries }))
+            .map_err(|error| DeviceError::Api(error.to_string()))?;
+        let value = self.signed_post("/work/sync", body).await?;
+        serde_json::from_value(value)
+            .map_err(|error| DeviceError::Api(format!("unexpected sync response: {error}")))
     }
 }

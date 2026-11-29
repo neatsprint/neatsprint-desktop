@@ -215,6 +215,18 @@ pub async fn sync_policy() -> Result<u64, String> {
     Ok(hours)
 }
 
+#[tauri::command]
+pub fn sync_status() -> Result<crate::sync::SyncStatus, String> {
+    db::with_store(crate::sync::status).map_err(|error| error.to_string())
+}
+
+/// Push queued worklogs and refresh tasks now.
+#[tauri::command]
+pub async fn sync_now() -> Result<crate::sync::SyncReport, String> {
+    let client = ApiClient::from_env();
+    Ok(crate::sync::run_once(&client).await)
+}
+
 /// Encrypted local store: path, schema version, counts and encryption check.
 #[tauri::command]
 pub fn db_status() -> Result<crate::db::StoreStatus, String> {

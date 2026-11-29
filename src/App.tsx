@@ -64,6 +64,23 @@ type CaptureItem = {
   state: string;
 };
 
+type SyncStatus = {
+  pendingWorklogs: number;
+  pendingScreenshots: number;
+  tasks: number;
+  lastPushAt: string | null;
+  lastPullAt: string | null;
+  lastError: string | null;
+};
+
+type SyncReport = {
+  pushed: number;
+  skipped: number;
+  failed: number;
+  tasks: number;
+  error: string | null;
+};
+
 function countdown(seconds: number): string {
   if (seconds <= 0) return "window closed";
   const hours = Math.floor(seconds / 3600);
@@ -114,23 +131,27 @@ export default function App() {
   const [capture, setCapture] = useState<CaptureStatus | null>(null);
   const [captures, setCaptures] = useState<CaptureItem[]>([]);
   const [previews, setPreviews] = useState<Record<string, string>>({});
+  const [sync, setSync] = useState<SyncStatus | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const [agent, identity, database, cached, capturesStatus, pending] = await Promise.all([
-        invoke<AgentStatus>("agent_status"),
-        invoke<DeviceStatus>("device_status"),
-        invoke<DbStatus>("db_status"),
-        invoke<CachedTask[]>("cached_tasks"),
-        invoke<CaptureStatus>("capture_status"),
-        invoke<CaptureItem[]>("captures_list"),
-      ]);
+      const [agent, identity, database, cached, capturesStatus, pending, syncStatus] =
+        await Promise.all([
+          invoke<AgentStatus>("agent_status"),
+          invoke<DeviceStatus>("device_status"),
+          invoke<DbStatus>("db_status"),
+          invoke<CachedTask[]>("cached_tasks"),
+          invoke<CaptureStatus>("capture_status"),
+          invoke<CaptureItem[]>("captures_list"),
+          invoke<SyncStatus>("sync_status"),
+        ]);
       setStatus(agent);
       setDevice(identity);
       setStore(database);
       setTasks(cached);
       setCapture(capturesStatus);
       setCaptures(pending);
+      setSync(syncStatus);
       setSelectedId((current) => current ?? cached[0]?.id ?? null);
     } catch (reason) {
       setError(String(reason));
@@ -297,6 +318,26 @@ export default function App() {
     try {
       setCapture(
         await invoke<CaptureStatus>("capture_set_enabled", { enabled: !capture?.enabled }),
+      );
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function syncNow() {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const report = await invoke<SyncReport>("sync_now");
+      setSync(await invoke<SyncStatus>("sync_status"));
+      setTasks(await invoke<CachedTask[]>("cached_tasks"));
+      setStore(await invoke<DbStatus>("db_status"));
+      setNotice(
+        `Sync: ${report.pushed} pushed, ${report.skipped} already on server, ` +
+          `${report.failed} failed, ${report.tasks} tasks pulled.`,
       );
     } catch (reason) {
       setError(String(reason));
@@ -619,6 +660,50 @@ export default function App() {
         )}
         <p className="muted">
           Previews are decrypted in memory; deleting destroys the encrypted file immediately.
+        </p>
+      </section>
+
+      <section className="card" aria-labelledby="sync-heading">
+        <div className="card-head">
+          <h2 id="sync-heading">Sync</h2>
+          <button type="button" onClick={() => void syncNow()} disabled={busy}>
+            {busy ? "Syncing…" : "Sync now"}
+          </button>
+        </div>
+        {sync ? (
+          <>
+            <dl className="facts">
+              <div>
+                <dt>Queued</dt>
+                <dd>
+                  {sync.pendingWorklogs} worklogs · {sync.pendingScreenshots} screenshots
+                </dd>
+              </div>
+              <div>
+                <dt>Cached tasks</dt>
+                <dd>{sync.tasks}</dd>
+              </div>
+              <div>
+                <dt>Last push</dt>
+                <dd>
+                  {sync.lastPushAt ? new Date(sync.lastPushAt).toLocaleTimeString() : "Never"}
+                </dd>
+              </div>
+              <div>
+                <dt>Last task pull</dt>
+                <dd>
+                  {sync.lastPullAt ? new Date(sync.lastPullAt).toLocaleTimeString() : "Never"}
+                </dd>
+              </div>
+            </dl>
+            {sync.lastError ? <p className="alert error">{sync.lastError}</p> : null}
+          </>
+        ) : (
+          <p className="muted">Reading sync status…</p>
+        )}
+        <p className="muted">
+          Worklogs retry with backoff (30 s, 2 min, 10 min, then hourly); duplicates are removed
+          once the server confirms them.
         </p>
       </section>
 

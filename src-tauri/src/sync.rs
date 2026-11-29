@@ -1,6 +1,247 @@
-//! Offline sync worker (M3-T29).
+//! Offline sync engine (M3-T29).
 //!
-//! The queue retries with exponential backoff, batches requests, honours UUIDv7
-//! idempotency keys and pulls newly assigned tasks from the server.
+//! Pushes queued worklogs in batches with exponential backoff and pulls assigned tasks.
+//! The server is authoritative: duplicates are reported in `skipped` and removed locally,
+//! and failed rows keep their error and retry time.
+
+use chrono::{DateTime, Duration, Utc};
+use serde::Serialize;
+use std::time::Duration as StdDuration;
+
+use crate::api::{ApiClient, SyncEntry};
+use crate::db::{DbError, LocalStore, PendingWorklog};
 
 pub const SYNC_BATCH_SIZE: usize = 50;
+const KEY_LAST_PUSH: &str = "sync.last_push_at";
+const KEY_LAST_PULL: &str = "sync.last_pull_at";
+const KEY_LAST_ERROR: &str = "sync.last_error";
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncStatus {
+    pub pending_worklogs: i64,
+    pub pending_screenshots: i64,
+    pub tasks: i64,
+    pub last_push_at: Option<String>,
+    pub last_pull_at: Option<String>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncReport {
+    pub pushed: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub tasks: usize,
+    pub error: Option<String>,
+}
+
+/// 30 s, 2 min, 10 min, 30 min, then hourly.
+pub fn backoff(attempts: i64) -> Duration {
+    match attempts {
+        0 => Duration::seconds(30),
+        1 => Duration::minutes(2),
+        2 => Duration::minutes(10),
+        3 => Duration::minutes(30),
+        _ => Duration::hours(1),
+    }
+}
+
+pub fn status(store: &LocalStore) -> Result<SyncStatus, DbError> {
+    Ok(SyncStatus {
+        pending_worklogs: store.pending_worklogs()?,
+        pending_screenshots: store.pending_screenshots()?,
+        tasks: store.tasks()?.len() as i64,
+        last_push_at: store
+            .sync_state(KEY_LAST_PUSH)?
+            .filter(|value| !value.is_empty()),
+        last_pull_at: store
+            .sync_state(KEY_LAST_PULL)?
+            .filter(|value| !value.is_empty()),
+        last_error: store
+            .sync_state(KEY_LAST_ERROR)?
+            .filter(|value| !value.is_empty()),
+    })
+}
+
+fn entry_from(row: &PendingWorklog) -> SyncEntry {
+    let clean = |value: &Option<String>| value.clone().filter(|text| !text.is_empty());
+    SyncEntry {
+        client_id: row.client_id.clone(),
+        item_id: clean(&row.item_id),
+        sprint_id: clean(&row.sprint_id),
+        started_at: row.started_at.clone(),
+        ended_at: row.ended_at.clone(),
+        duration_seconds: row.duration_seconds,
+        source: "TIMER".to_string(),
+        comment: row.comment.clone(),
+    }
+}
+
+fn due_batch() -> Result<Vec<PendingWorklog>, DbError> {
+    let now = Utc::now().to_rfc3339();
+    crate::db::with_store(|store| store.due_worklogs(&now, SYNC_BATCH_SIZE))
+}
+
+/// Push due worklogs, then refresh the task cache. Safe to call repeatedly.
+pub async fn run_once(client: &ApiClient) -> SyncReport {
+    let mut report = SyncReport::default();
+
+    match due_batch() {
+        Ok(batch) if !batch.is_empty() => {
+            let entries: Vec<SyncEntry> = batch.iter().map(entry_from).collect();
+            match client.sync_worklogs(&entries).await {
+                Ok(ack) => {
+                    report.pushed = ack.created.len();
+                    report.skipped = ack.skipped.len();
+                    let ids: Vec<String> = batch.iter().map(|row| row.client_id.clone()).collect();
+                    let _ = crate::db::with_store(|store| {
+                        for id in &ids {
+                            store.delete_worklog(id)?;
+                        }
+                        store.set_sync_state(KEY_LAST_PUSH, &Utc::now().to_rfc3339())?;
+                        store.set_sync_state(KEY_LAST_ERROR, "")?;
+                        Ok(())
+                    });
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    let _ = crate::db::with_store(|store| {
+                        for row in &batch {
+                            let attempts = row.attempts + 1;
+                            let next = Utc::now() + backoff(attempts);
+                            store.mark_worklog_attempt(
+                                &row.client_id,
+                                attempts,
+                                Some(&next.to_rfc3339()),
+                                Some(&message),
+                            )?;
+                        }
+                        store.set_sync_state(KEY_LAST_ERROR, &message)?;
+                        Ok(())
+                    });
+                    report.failed = batch.len();
+                    report.error = Some(message);
+                }
+            }
+        }
+        Ok(_) => {}
+        Err(error) => report.error = Some(error.to_string()),
+    }
+
+    match client.fetch_my_tasks().await {
+        Ok(tasks) => {
+            report.tasks = tasks.len();
+            let _ = crate::db::with_store(|store| {
+                for task in &tasks {
+                    store.upsert_task(task)?;
+                }
+                store.set_sync_state(KEY_LAST_PULL, &Utc::now().to_rfc3339())?;
+                Ok(())
+            });
+        }
+        Err(error) => {
+            if report.error.is_none() {
+                report.error = Some(error.to_string());
+            }
+        }
+    }
+
+    report
+}
+
+/// Push every 20 s and pull tasks every 5 minutes while signed in.
+pub fn spawn_worker() {
+    std::thread::spawn(move || {
+        let mut last_pull: Option<DateTime<Utc>> = None;
+        loop {
+            std::thread::sleep(StdDuration::from_secs(20));
+            if !crate::device::signed_in() {
+                continue;
+            }
+            let client = ApiClient::from_env();
+            let due_pull = last_pull
+                .map(|last| (Utc::now() - last).num_seconds() >= 300)
+                .unwrap_or(true);
+            let report = tauri::async_runtime::block_on(run_once(&client));
+            if due_pull || report.tasks > 0 {
+                last_pull = Some(Utc::now());
+            }
+            if report.failed > 0 {
+                tracing::warn!(
+                    failed = report.failed,
+                    "worklog sync failed; retrying with backoff"
+                );
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::{Duration, Utc};
+
+    use super::{backoff, status};
+    use crate::db::LocalStore;
+
+    const SECRET: [u8; 32] = [21u8; 32];
+
+    fn store() -> (tempfile::TempDir, LocalStore) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = LocalStore::open_with(dir.path(), &SECRET).expect("open store");
+        (dir, store)
+    }
+
+    fn queue(store: &LocalStore, id: &str) {
+        store
+            .enqueue_worklog(
+                id,
+                Some("item-1"),
+                None,
+                "2026-11-28T09:00:00Z",
+                "2026-11-28T09:30:00Z",
+                1800,
+                None,
+            )
+            .expect("enqueue");
+    }
+
+    #[test]
+    fn backoff_grows_and_caps() {
+        assert_eq!(backoff(0), Duration::seconds(30));
+        assert_eq!(backoff(1), Duration::minutes(2));
+        assert_eq!(backoff(2), Duration::minutes(10));
+        assert_eq!(backoff(3), Duration::minutes(30));
+        assert_eq!(backoff(9), Duration::hours(1));
+    }
+
+    #[test]
+    fn due_selection_respects_backoff_and_status_counts() {
+        let (_dir, store) = store();
+        queue(&store, "a");
+        queue(&store, "b");
+
+        let due = store
+            .due_worklogs(&Utc::now().to_rfc3339(), 50)
+            .expect("due");
+        assert_eq!(due.len(), 2);
+
+        let future = (Utc::now() + Duration::minutes(5)).to_rfc3339();
+        store
+            .mark_worklog_attempt("a", 1, Some(&future), Some("offline"))
+            .expect("mark");
+        let due = store
+            .due_worklogs(&Utc::now().to_rfc3339(), 50)
+            .expect("due");
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].client_id, "b");
+
+        let snapshot = status(&store).expect("status");
+        assert_eq!(snapshot.pending_worklogs, 2);
+        assert_eq!(snapshot.last_error, None);
+
+        store.delete_worklog("b").expect("delete");
+        assert_eq!(status(&store).expect("status").pending_worklogs, 1);
+    }
+}
