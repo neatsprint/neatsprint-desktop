@@ -7,8 +7,10 @@
 pub mod api;
 pub mod capture;
 mod commands;
+pub mod crash;
 pub mod db;
 pub mod device;
+pub mod diagnostics;
 mod idle;
 pub mod remote;
 pub mod review;
@@ -16,8 +18,10 @@ pub mod sync;
 pub mod timer;
 pub mod transparency;
 mod tray;
+pub mod update;
 
 pub fn run() {
+    crash::install_hook();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -34,6 +38,7 @@ pub fn run() {
             None,
         ))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             capture::ensure_dpi_awareness();
             capture::spawn_worker();
@@ -64,6 +69,14 @@ pub fn run() {
             commands::transparency_path,
             commands::device_state,
             commands::poll_commands,
+            commands::diagnostics,
+            commands::diagnostics_text,
+            commands::telemetry_status,
+            commands::set_crash_opt_in,
+            commands::set_sentry_dsn,
+            commands::send_test_crash_report,
+            commands::update_check,
+            commands::update_install,
             commands::timer_status,
             commands::timer_start,
             commands::timer_pause,

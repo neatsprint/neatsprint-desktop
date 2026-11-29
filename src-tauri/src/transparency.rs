@@ -20,19 +20,18 @@ pub fn log_path() -> PathBuf {
     data_directory().join(LOG_FILE)
 }
 
-fn write(event: &str, detail: Value) -> Result<(), Error> {
-    let path = log_path();
+fn write_to(path: &Path, event: &str, detail: Value) -> Result<(), Error> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    rotate_if_needed(&path, MAX_BYTES)?;
+    rotate_if_needed(path, MAX_BYTES)?;
 
     let line = json!({
         "at": Utc::now().to_rfc3339(),
         "event": event,
         "detail": detail,
     });
-    let mut handle = OpenOptions::new().create(true).append(true).open(&path)?;
+    let mut handle = OpenOptions::new().create(true).append(true).open(path)?;
     writeln!(
         handle,
         "{}",
@@ -42,7 +41,7 @@ fn write(event: &str, detail: Value) -> Result<(), Error> {
 
 /// Append an event. Failures are traced, never bubbled into product flows.
 pub fn log(event: &str, detail: Value) {
-    if let Err(error) = write(event, detail) {
+    if let Err(error) = write_to(&log_path(), event, detail) {
         tracing::warn!(%error, event, "transparency log write failed");
     }
 }
@@ -60,7 +59,11 @@ pub fn rotate_if_needed(path: &Path, limit: u64) -> Result<(), Error> {
 
 /// Last `limit` lines, oldest first.
 pub fn tail(limit: usize) -> Vec<String> {
-    let content = fs::read_to_string(log_path()).unwrap_or_default();
+    tail_at(&log_path(), limit)
+}
+
+pub fn tail_at(path: &Path, limit: usize) -> Vec<String> {
+    let content = fs::read_to_string(path).unwrap_or_default();
     let lines: Vec<&str> = content.lines().collect();
     let start = lines.len().saturating_sub(limit);
     lines[start..]
@@ -75,20 +78,22 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{log, rotate_if_needed, tail};
+    use super::{rotate_if_needed, tail_at, write_to};
 
     #[test]
     fn events_are_appended_as_readable_json_lines() {
         let dir = tempfile::tempdir().expect("temp dir");
-        std::env::set_var("NEATSPRINT_DATA_DIR", dir.path());
+        let path = dir.path().join("transparency.log");
 
-        log(
+        write_to(
+            &path,
             "api.request",
             json!({"method": "GET", "path": "/work/entries"}),
-        );
-        log("capture.created", json!({"bytes": 1234}));
+        )
+        .expect("write");
+        write_to(&path, "capture.created", json!({"bytes": 1234})).expect("write");
 
-        let lines = tail(10);
+        let lines = tail_at(&path, 10);
         assert_eq!(lines.len(), 2);
         assert!(lines[0].contains("\"event\":\"api.request\""));
         assert!(lines[1].contains("\"event\":\"capture.created\""));

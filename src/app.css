@@ -346,3 +346,17 @@ input:focus {
   white-space: pre-wrap;
   word-break: break-all;
 }
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.check input {
+  width: 15px;
+  height: 15px;
+}

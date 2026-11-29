@@ -25,9 +25,18 @@
       "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:8000 http://localhost:8100"
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBGM0VFQzkzODVGMUQ0OUMKUldTYzFQR0ZrK3crRDN2ZmFaRE9aYk5uT0liUHhxTlEvTWY3WkwxZ2NNdWR0RDNhMmVCU0xCazAK",
+      "endpoints": [
+        "http://localhost:8080/updates/{{target}}/{{arch}}/{{current_version}}"
+      ]
+    }
+  },
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": true,
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -37,3 +46,5 @@
     ]
   }
 }
+
+

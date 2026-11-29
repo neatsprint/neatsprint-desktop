@@ -81,6 +81,21 @@ type SyncReport = {
   error: string | null;
 };
 
+type TelemetryStatus = {
+  optIn: boolean;
+  dsnConfigured: boolean;
+  crashLog: string;
+  lastCrashAt: string | null;
+};
+
+type UpdateInfo = {
+  available: boolean;
+  current: string;
+  latest: string | null;
+  notes: string | null;
+  reason: string | null;
+};
+
 function countdown(seconds: number): string {
   if (seconds <= 0) return "window closed";
   const hours = Math.floor(seconds / 3600);
@@ -135,6 +150,10 @@ export default function App() {
   const [transparency, setTransparency] = useState<string[]>([]);
   const [logPath, setLogPath] = useState<string | null>(null);
   const [deviceState, setDeviceState] = useState<"active" | "suspended" | "revoked">("active");
+  const [diagnostics, setDiagnostics] = useState<string>("");
+  const [telemetry, setTelemetry] = useState<TelemetryStatus | null>(null);
+  const [dsnInput, setDsnInput] = useState("");
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -149,6 +168,8 @@ export default function App() {
         log,
         path,
         state,
+        diag,
+        crashStatus,
       ] = await Promise.all([
         invoke<AgentStatus>("agent_status"),
         invoke<DeviceStatus>("device_status"),
@@ -160,6 +181,8 @@ export default function App() {
         invoke<string[]>("transparency_tail", { limit: 6 }),
         invoke<string>("transparency_path"),
         invoke<"active" | "suspended" | "revoked">("device_state"),
+        invoke<string>("diagnostics_text"),
+        invoke<TelemetryStatus>("telemetry_status"),
       ]);
       setStatus(agent);
       setDevice(identity);
@@ -171,6 +194,8 @@ export default function App() {
       setTransparency(log);
       setLogPath(path);
       setDeviceState(state);
+      setDiagnostics(diag);
+      setTelemetry(crashStatus);
       setSelectedId((current) => current ?? cached[0]?.id ?? null);
     } catch (reason) {
       setError(String(reason));
@@ -348,6 +373,70 @@ export default function App() {
   async function refreshTransparency() {
     try {
       setTransparency(await invoke<string[]>("transparency_tail", { limit: 6 }));
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function checkUpdates() {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const info = await invoke<UpdateInfo>("update_check");
+      setUpdateInfo(info);
+      setNotice(
+        info.available
+          ? `Version ${info.latest} is available.`
+          : (info.reason ?? "You are up to date."),
+      );
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function installUpdate() {
+    if (!window.confirm("Install the update and restart the agent?")) return;
+    setBusy(true);
+    try {
+      await invoke("update_install");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleCrash(optIn: boolean) {
+    setTelemetry(await invoke<TelemetryStatus>("telemetry_status").catch(() => null));
+    try {
+      await invoke("set_crash_opt_in", { enabled: optIn });
+      setTelemetry(await invoke<TelemetryStatus>("telemetry_status"));
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function saveDsn() {
+    try {
+      await invoke("set_sentry_dsn", { dsn: dsnInput.trim() || null });
+      setTelemetry(await invoke<TelemetryStatus>("telemetry_status"));
+      setNotice("Crash reporting settings saved.");
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function sendTestReport() {
+    try {
+      await invoke("send_test_crash_report");
+      setTelemetry(await invoke<TelemetryStatus>("telemetry_status"));
+      setNotice(
+        "Test crash report written locally" +
+          (telemetry?.optIn && telemetry.dsnConfigured ? " and sent to Sentry." : "."),
+      );
     } catch (reason) {
       setError(String(reason));
     }
@@ -765,6 +854,103 @@ export default function App() {
           Every request sent to the server, and every capture created or deleted, is written here in
           plain text. No tokens, bodies or image data are recorded.
         </p>
+      </section>
+
+      <section className="card" aria-labelledby="diagnostics-heading">
+        <div className="card-head">
+          <h2 id="diagnostics-heading">Diagnostics</h2>
+          <button
+            type="button"
+            onClick={() => {
+              void navigator.clipboard?.writeText(diagnostics).catch(() => null);
+            }}
+          >
+            Copy
+          </button>
+        </div>
+        <pre className="log-tail">{diagnostics || "Collecting diagnostics…"}</pre>
+        <p className="muted">
+          Share this snapshot with support. The device id is masked and no tokens or screenshot data
+          are included.
+        </p>
+      </section>
+
+      <section className="card" aria-labelledby="crash-heading">
+        <h2 id="crash-heading">Crash reporting</h2>
+        {telemetry ? (
+          <>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={telemetry.optIn}
+                onChange={(event) => void toggleCrash(event.target.checked)}
+              />
+              <span>Send crash reports to my team (opt-in)</span>
+            </label>
+            <div className="stack">
+              <label>
+                <span>Sentry-compatible DSN (optional)</span>
+                <input
+                  value={dsnInput}
+                  onChange={(event) => setDsnInput(event.target.value)}
+                  placeholder="https://key@host/project"
+                />
+              </label>
+              <div className="row">
+                <button type="button" onClick={() => void saveDsn()} disabled={busy}>
+                  Save DSN
+                </button>
+                <button type="button" onClick={() => void sendTestReport()} disabled={busy}>
+                  Send test report
+                </button>
+              </div>
+            </div>
+            <p className="muted">
+              Emails, usernames and tokens are scrubbed before a report leaves this device. Local
+              log: <span className="mono">{telemetry.crashLog}</span>
+            </p>
+            {telemetry.lastCrashAt ? (
+              <p className="muted">
+                Last report: {new Date(telemetry.lastCrashAt).toLocaleString()}
+              </p>
+            ) : null}
+          </>
+        ) : (
+          <p className="muted">Reading telemetry settings…</p>
+        )}
+      </section>
+
+      <section className="card" aria-labelledby="update-heading">
+        <div className="card-head">
+          <h2 id="update-heading">Updates</h2>
+          <button type="button" onClick={() => void checkUpdates()} disabled={busy}>
+            Check
+          </button>
+        </div>
+        <p className="muted">
+          Current version {status?.version ?? "…"}. Updates are signed and verified before install.
+        </p>
+        {updateInfo ? (
+          <>
+            <p className="muted">
+              {updateInfo.available
+                ? `Latest signed release: ${updateInfo.latest}`
+                : (updateInfo.reason ?? "No update available.")}
+            </p>
+            {updateInfo.available ? (
+              <div className="row">
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => void installUpdate()}
+                  disabled={busy}
+                >
+                  Install and restart
+                </button>
+              </div>
+            ) : null}
+          </>
+        ) : null}
       </section>
 
       <section className="card" aria-labelledby="db-heading">

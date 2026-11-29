@@ -236,6 +236,52 @@ pub fn device_state() -> Result<crate::remote::DeviceState, String> {
     db::with_store(crate::remote::state).map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+pub async fn update_check(app: tauri::AppHandle) -> Result<crate::update::UpdateInfo, String> {
+    crate::update::check(&app).await
+}
+
+#[tauri::command]
+pub async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
+    crate::update::install(&app).await
+}
+
+#[tauri::command]
+pub fn telemetry_status() -> crate::crash::TelemetryStatus {
+    crate::crash::status()
+}
+
+#[tauri::command]
+pub fn set_crash_opt_in(enabled: bool) -> Result<(), String> {
+    let mut config = crate::crash::load_config();
+    config.opt_in = enabled;
+    crate::crash::save_config(&config).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn set_sentry_dsn(dsn: Option<String>) -> Result<(), String> {
+    let mut config = crate::crash::load_config();
+    config.dsn = dsn.filter(|value| !value.trim().is_empty());
+    crate::crash::save_config(&config).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn send_test_crash_report() -> Result<crate::crash::CrashReport, String> {
+    crate::crash::write_test_report()
+}
+
+#[tauri::command]
+pub fn diagnostics() -> Result<crate::diagnostics::Diagnostics, String> {
+    db::with_store(crate::diagnostics::collect).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn diagnostics_text() -> Result<String, String> {
+    let diagnostics =
+        db::with_store(crate::diagnostics::collect).map_err(|error| error.to_string())?;
+    Ok(crate::diagnostics::render(&diagnostics))
+}
+
 /// Poll and apply remote commands immediately.
 #[tauri::command]
 pub async fn poll_commands() -> Result<usize, String> {
