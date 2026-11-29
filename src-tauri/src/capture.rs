@@ -480,6 +480,11 @@ pub fn spawn_worker() {
                 if !settings.enabled {
                     return Ok(());
                 }
+                if crate::remote::state(store).map_err(|error| DbError::Key(error.to_string()))?
+                    != crate::remote::DeviceState::Active
+                {
+                    return Ok(());
+                }
                 if crate::timer::state(store).map_err(|error| DbError::Key(error.to_string()))?
                     != crate::timer::TimerState::Running
                 {

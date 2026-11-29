@@ -231,6 +231,18 @@ pub fn transparency_path() -> String {
     crate::transparency::log_path().display().to_string()
 }
 
+#[tauri::command]
+pub fn device_state() -> Result<crate::remote::DeviceState, String> {
+    db::with_store(crate::remote::state).map_err(|error| error.to_string())
+}
+
+/// Poll and apply remote commands immediately.
+#[tauri::command]
+pub async fn poll_commands() -> Result<usize, String> {
+    let client = ApiClient::from_env();
+    crate::remote::poll(&client).await
+}
+
 /// Push queued worklogs and refresh tasks now.
 #[tauri::command]
 pub async fn sync_now() -> Result<crate::sync::SyncReport, String> {

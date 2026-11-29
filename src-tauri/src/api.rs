@@ -68,6 +68,13 @@ pub struct SyncAck {
     pub skipped: Vec<String>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct RemoteCommand {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
 impl ApiClient {
     pub fn from_env() -> Self {
         let base = std::env::var("NEATSPRINT_API_BASE")
@@ -360,5 +367,22 @@ impl ApiClient {
         let value = self.signed_post("/work/sync", body).await?;
         serde_json::from_value(value)
             .map_err(|error| DeviceError::Api(format!("unexpected sync response: {error}")))
+    }
+
+    pub async fn fetch_commands(&self, device_id: &str) -> Result<Vec<RemoteCommand>, DeviceError> {
+        let value = self
+            .signed_get(&format!("/monitor/devices/{device_id}/commands"))
+            .await?;
+        serde_json::from_value(value)
+            .map_err(|error| DeviceError::Api(format!("unexpected commands: {error}")))
+    }
+
+    pub async fn ack_command(&self, device_id: &str, command_id: &str) -> Result<(), DeviceError> {
+        self.signed_post(
+            &format!("/monitor/devices/{device_id}/commands/{command_id}/ack"),
+            b"{}".to_vec(),
+        )
+        .await?;
+        Ok(())
     }
 }

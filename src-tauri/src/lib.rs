@@ -10,6 +10,7 @@ mod commands;
 pub mod db;
 pub mod device;
 mod idle;
+pub mod remote;
 pub mod review;
 pub mod sync;
 pub mod timer;
@@ -61,6 +62,8 @@ pub fn run() {
             commands::sync_now,
             commands::transparency_tail,
             commands::transparency_path,
+            commands::device_state,
+            commands::poll_commands,
             commands::timer_status,
             commands::timer_start,
             commands::timer_pause,

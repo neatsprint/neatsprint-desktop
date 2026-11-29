@@ -189,6 +189,26 @@ pub fn hex_sha256(bytes: &[u8]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+pub fn stored_device_id() -> Result<Option<String>, DeviceError> {
+    read_secret(SERVER_ID_ENTRY)
+}
+
+/// Destroy the device key pair, ids and tokens (revoke and wipe).
+pub fn clear_identity() -> Result<(), DeviceError> {
+    for name in [
+        PRIVATE_KEY_ENTRY,
+        LOCAL_ID_ENTRY,
+        SERVER_ID_ENTRY,
+        REFRESH_TOKEN_ENTRY,
+    ] {
+        if let Ok(item) = entry(name) {
+            let _ = item.delete_credential();
+        }
+    }
+    set_access_token(None);
+    Ok(())
+}
+
 pub fn store_tokens(tokens: &TokenPair) -> Result<(), DeviceError> {
     write_secret(REFRESH_TOKEN_ENTRY, &tokens.refresh_token)?;
     set_access_token(Some(tokens.access_token.clone()));

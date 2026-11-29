@@ -134,21 +134,33 @@ export default function App() {
   const [sync, setSync] = useState<SyncStatus | null>(null);
   const [transparency, setTransparency] = useState<string[]>([]);
   const [logPath, setLogPath] = useState<string | null>(null);
+  const [deviceState, setDeviceState] = useState<"active" | "suspended" | "revoked">("active");
 
   const load = useCallback(async () => {
     try {
-      const [agent, identity, database, cached, capturesStatus, pending, syncStatus, log, path] =
-        await Promise.all([
-          invoke<AgentStatus>("agent_status"),
-          invoke<DeviceStatus>("device_status"),
-          invoke<DbStatus>("db_status"),
-          invoke<CachedTask[]>("cached_tasks"),
-          invoke<CaptureStatus>("capture_status"),
-          invoke<CaptureItem[]>("captures_list"),
-          invoke<SyncStatus>("sync_status"),
-          invoke<string[]>("transparency_tail", { limit: 6 }),
-          invoke<string>("transparency_path"),
-        ]);
+      const [
+        agent,
+        identity,
+        database,
+        cached,
+        capturesStatus,
+        pending,
+        syncStatus,
+        log,
+        path,
+        state,
+      ] = await Promise.all([
+        invoke<AgentStatus>("agent_status"),
+        invoke<DeviceStatus>("device_status"),
+        invoke<DbStatus>("db_status"),
+        invoke<CachedTask[]>("cached_tasks"),
+        invoke<CaptureStatus>("capture_status"),
+        invoke<CaptureItem[]>("captures_list"),
+        invoke<SyncStatus>("sync_status"),
+        invoke<string[]>("transparency_tail", { limit: 6 }),
+        invoke<string>("transparency_path"),
+        invoke<"active" | "suspended" | "revoked">("device_state"),
+      ]);
       setStatus(agent);
       setDevice(identity);
       setStore(database);
@@ -158,6 +170,7 @@ export default function App() {
       setSync(syncStatus);
       setTransparency(log);
       setLogPath(path);
+      setDeviceState(state);
       setSelectedId((current) => current ?? cached[0]?.id ?? null);
     } catch (reason) {
       setError(String(reason));
@@ -417,6 +430,16 @@ export default function App() {
 
       {error ? <p className="alert error">{error}</p> : null}
       {notice ? <p className="alert ok">{notice}</p> : null}
+      {deviceState === "suspended" ? (
+        <p className="alert error">
+          This device is suspended by your administrator. Tracking and capture are paused.
+        </p>
+      ) : null}
+      {deviceState === "revoked" ? (
+        <p className="alert error">
+          This device was revoked or wiped. Local tracking data and keys have been removed.
+        </p>
+      ) : null}
 
       <section className="card" aria-labelledby="account-heading">
         <h2 id="account-heading">This device</h2>
@@ -552,7 +575,7 @@ export default function App() {
                   type="button"
                   className="primary"
                   onClick={() => void timerAction("start")}
-                  disabled={busy}
+                  disabled={busy || deviceState !== "active"}
                 >
                   Start timer
                 </button>
@@ -620,7 +643,11 @@ export default function App() {
               </div>
             </dl>
             <div className="row">
-              <button type="button" onClick={() => void captureNow()} disabled={busy}>
+              <button
+                type="button"
+                onClick={() => void captureNow()}
+                disabled={busy || deviceState !== "active"}
+              >
                 Capture now
               </button>
               <button type="button" onClick={() => void captureCleanup()} disabled={busy}>

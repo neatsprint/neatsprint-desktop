@@ -182,6 +182,7 @@ pub fn spawn_worker() {
                 .map(|last| (Utc::now() - last).num_seconds() >= 300)
                 .unwrap_or(true);
             let report = tauri::async_runtime::block_on(run_once(&client));
+            let _ = tauri::async_runtime::block_on(crate::remote::poll(&client));
             if due_pull || report.tasks > 0 {
                 last_pull = Some(Utc::now());
             }

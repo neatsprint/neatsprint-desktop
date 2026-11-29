@@ -503,6 +503,17 @@ impl LocalStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
+    /// Destroy every locally stored queue row and cached task (remote wipe).
+    pub fn clear_local_data(&self) -> Result<(), DbError> {
+        self.conn.execute_batch(
+            "DELETE FROM pending_worklogs;
+             DELETE FROM pending_screenshots;
+             DELETE FROM local_tasks;
+             DELETE FROM sync_state;",
+        )?;
+        Ok(())
+    }
+
     pub fn status(&self) -> Result<StoreStatus, DbError> {
         let count = |table: &str| -> Result<i64, DbError> {
             Ok(self
