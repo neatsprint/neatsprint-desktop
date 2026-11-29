@@ -12,6 +12,7 @@ pub mod db;
 pub mod device;
 pub mod diagnostics;
 mod idle;
+pub mod live;
 pub mod remote;
 pub mod review;
 pub mod sync;

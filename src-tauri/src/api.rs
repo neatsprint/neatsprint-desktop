@@ -7,7 +7,6 @@ use serde_json::json;
 use crate::db::CachedTask;
 use crate::device::{DeviceError, DeviceIdentity, DeviceRecord, TokenPair};
 use crate::transparency;
-
 #[derive(Debug, Clone)]
 pub struct ApiClient {
     origin: String,
@@ -383,6 +382,149 @@ impl ApiClient {
             b"{}".to_vec(),
         )
         .await?;
+        Ok(())
+    }
+
+    async fn ensure_token(&self) -> Result<String, DeviceError> {
+        if let Some(token) = crate::device::access_token() {
+            return Ok(token);
+        }
+        let refresh = crate::device::stored_refresh_token()?
+            .ok_or_else(|| DeviceError::Api("not signed in".to_string()))?;
+        let tokens = self.refresh(&refresh).await?;
+        crate::device::store_tokens(&tokens)?;
+        Ok(tokens.access_token)
+    }
+
+    fn id_from(value: &serde_json::Value) -> String {
+        value
+            .get("id")
+            .and_then(|id| id.as_str())
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// Start a server work session, clearing a stale one first.
+    pub async fn start_work(&self, item_id: Option<&str>) -> Result<String, DeviceError> {
+        let body = json!({ "item_id": item_id }).to_string().into_bytes();
+        match self.signed_post("/work/start", body.clone()).await {
+            Ok(value) => Ok(Self::id_from(&value)),
+            Err(DeviceError::Api(ref message)) if message.starts_with("session_exists") => {
+                let _ = self.stop_work(None, None).await;
+                let value = self.signed_post("/work/start", body).await?;
+                Ok(Self::id_from(&value))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub async fn stop_work(
+        &self,
+        elapsed_seconds: Option<i64>,
+        client_id: Option<&str>,
+    ) -> Result<(), DeviceError> {
+        let body = json!({
+            "elapsed_seconds": elapsed_seconds,
+            "client_id": client_id,
+        })
+        .to_string()
+        .into_bytes();
+        match self.signed_post("/work/stop", body).await {
+            Ok(_) => Ok(()),
+            Err(DeviceError::Api(ref message)) if message.starts_with("no_active_session") => {
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub async fn pause_work(&self) -> Result<(), DeviceError> {
+        match self.signed_post("/work/pause", b"{}".to_vec()).await {
+            Ok(_) => Ok(()),
+            Err(DeviceError::Api(ref message)) if message.starts_with("not_running") => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub async fn resume_work(&self) -> Result<(), DeviceError> {
+        match self.signed_post("/work/resume", b"{}".to_vec()).await {
+            Ok(_) => Ok(()),
+            Err(DeviceError::Api(ref message)) if message.starts_with("not_paused") => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub async fn start_monitoring(
+        &self,
+        work_session_id: &str,
+        device_id: &str,
+    ) -> Result<String, DeviceError> {
+        let body = json!({
+            "work_session_id": work_session_id,
+            "device_id": device_id,
+        })
+        .to_string()
+        .into_bytes();
+        let value = self.signed_post("/monitor/sessions/start", body).await?;
+        Ok(Self::id_from(&value))
+    }
+
+    pub async fn heartbeat_monitor(
+        &self,
+        session_id: &str,
+        active_seconds: i64,
+        idle_seconds: i64,
+    ) -> Result<(), DeviceError> {
+        let body = json!({
+            "active_seconds": active_seconds,
+            "idle_seconds": idle_seconds,
+        })
+        .to_string()
+        .into_bytes();
+        self.signed_post(&format!("/monitor/sessions/{session_id}/heartbeat"), body)
+            .await?;
+        Ok(())
+    }
+
+    /// Multipart upload of one decrypted frame; the server KMS-encrypts it.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upload_screenshot(
+        &self,
+        session_id: &str,
+        device_id: &str,
+        captured_at: &str,
+        width: u32,
+        height: u32,
+        png: Vec<u8>,
+    ) -> Result<(), DeviceError> {
+        use reqwest::multipart::{Form, Part};
+
+        let identity = DeviceIdentity::load_or_create()?;
+        let (header_device, proof) =
+            identity.proof_headers("POST", &self.signed_path("/monitor/screenshots"), b"")?;
+        let token = self.ensure_token().await?;
+        let part = Part::bytes(png)
+            .file_name("capture.png")
+            .mime_str("image/png")
+            .map_err(|error| DeviceError::Api(error.to_string()))?;
+        let form = Form::new()
+            .text("session_id", session_id.to_string())
+            .text("device_id", device_id.to_string())
+            .text("captured_at", captured_at.to_string())
+            .text("width", width.to_string())
+            .text("height", height.to_string())
+            .part("file", part);
+
+        let response = self
+            .http
+            .post(self.url("/monitor/screenshots"))
+            .bearer_auth(token)
+            .header("X-Device-ID", header_device)
+            .header("X-Device-Proof", proof)
+            .multipart(form)
+            .send()
+            .await?;
+        self.succeed::<serde_json::Value>(response).await?;
         Ok(())
     }
 }

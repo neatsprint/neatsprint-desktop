@@ -34,6 +34,7 @@ pub struct SyncReport {
     pub skipped: usize,
     pub failed: usize,
     pub tasks: usize,
+    pub uploaded: usize,
     pub error: Option<String>,
 }
 
@@ -87,6 +88,10 @@ fn due_batch() -> Result<Vec<PendingWorklog>, DbError> {
 /// Push due worklogs, then refresh the task cache. Safe to call repeatedly.
 pub async fn run_once(client: &ApiClient) -> SyncReport {
     let mut report = SyncReport::default();
+
+    crate::live::retry_pending_stop(client).await;
+    report.uploaded = crate::live::upload_pending(client).await;
+    crate::live::maybe_heartbeat(client).await;
 
     match due_batch() {
         Ok(batch) if !batch.is_empty() => {

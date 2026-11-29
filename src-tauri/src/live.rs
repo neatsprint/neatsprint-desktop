@@ -1,0 +1,254 @@
+//! Live server session and capture uploads (M3-T41/T42).
+//!
+//! The local timer remains the source of truth for durations, but while online it also
+//! opens a work + monitoring session so the web shows the running timer, and it uploads
+//! captures (decrypted in memory) to the server, which KMS-encrypts them.
+
+use chrono::Utc;
+use serde_json::json;
+
+use crate::api::ApiClient;
+use crate::db::{DbError, LocalStore};
+use crate::timer::TimerSnapshot;
+
+const K_WORK: &str = "timer.work_session";
+const K_MONITOR: &str = "timer.monitor_session";
+const K_PENDING_STOP: &str = "timer.pending_stop";
+const K_LAST_HEARTBEAT: &str = "timer.last_heartbeat";
+
+fn get(store: &LocalStore, key: &str) -> Option<String> {
+    store
+        .sync_state(key)
+        .ok()
+        .flatten()
+        .filter(|value| !value.is_empty())
+}
+
+pub async fn start_timer(item_id: Option<&str>) -> Result<TimerSnapshot, String> {
+    let snapshot = crate::db::with_store(|store| crate::timer::start(store, item_id))
+        .map_err(|error| error.to_string())?;
+    if let Err(error) = publish_start(snapshot.item_id.as_deref()).await {
+        tracing::warn!(%error, "live session unavailable; using the local queue");
+    }
+    Ok(snapshot)
+}
+
+async fn publish_start(item_id: Option<&str>) -> Result<(), String> {
+    let client = ApiClient::from_env();
+    let device = crate::device::stored_device_id()
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "device is not registered".to_string())?;
+
+    // Clear any stale server session left by a crash before opening a new one.
+    let _ = client.stop_work(None, None).await;
+    let work = client
+        .start_work(item_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let monitor = client
+        .start_monitoring(&work, &device)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    crate::db::with_store(|store| {
+        store.set_sync_state(K_WORK, &work)?;
+        store.set_sync_state(K_MONITOR, &monitor)?;
+        store.set_sync_state(K_LAST_HEARTBEAT, "")?;
+        Ok(())
+    })
+    .map_err(|error: DbError| error.to_string())?;
+
+    crate::transparency::log(
+        "session.start",
+        json!({ "work_session": work, "monitor_session": monitor }),
+    );
+    Ok(())
+}
+
+pub async fn pause_timer() -> Result<TimerSnapshot, String> {
+    let snapshot = crate::db::with_store(crate::timer::pause).map_err(|e| e.to_string())?;
+    if has_session() {
+        let _ = ApiClient::from_env().pause_work().await;
+    }
+    Ok(snapshot)
+}
+
+pub async fn resume_timer() -> Result<TimerSnapshot, String> {
+    let snapshot = crate::db::with_store(crate::timer::resume).map_err(|e| e.to_string())?;
+    if has_session() {
+        let _ = ApiClient::from_env().resume_work().await;
+    }
+    Ok(snapshot)
+}
+
+fn has_session() -> bool {
+    crate::db::with_store(|store| Ok(get(store, K_WORK).is_some())).unwrap_or(false)
+}
+
+pub async fn stop_timer() -> Result<TimerSnapshot, String> {
+    let snapshot = crate::db::with_store(crate::timer::stop).map_err(|e| e.to_string())?;
+    if let (Some(client_id), Some(seconds)) = (snapshot.client_id.clone(), snapshot.stopped_seconds)
+    {
+        let client = ApiClient::from_env();
+        match client.stop_work(Some(seconds), Some(&client_id)).await {
+            Ok(()) => {
+                let _ = crate::db::with_store(|store| {
+                    store.delete_worklog(&client_id)?;
+                    store.set_sync_state(K_WORK, "")?;
+                    store.set_sync_state(K_MONITOR, "")?;
+                    store.set_sync_state(K_PENDING_STOP, "")?;
+                    Ok(())
+                });
+                crate::transparency::log(
+                    "session.stop",
+                    json!({ "seconds": seconds, "live": true }),
+                );
+            }
+            Err(error) => {
+                let pending = json!({
+                    "client_id": client_id,
+                    "elapsed_seconds": seconds,
+                })
+                .to_string();
+                let _ =
+                    crate::db::with_store(|store| store.set_sync_state(K_PENDING_STOP, &pending));
+                crate::transparency::log(
+                    "session.stop",
+                    json!({ "seconds": seconds, "live": false, "error": error.to_string() }),
+                );
+            }
+        }
+    }
+    Ok(snapshot)
+}
+
+/// Push a stop that failed offline; the queued entry is removed once the server accepts it.
+pub async fn retry_pending_stop(client: &ApiClient) {
+    let Some(raw) = crate::db::with_store(|store| Ok(get(store, K_PENDING_STOP)))
+        .ok()
+        .flatten()
+    else {
+        return;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return;
+    };
+    let client_id = value["client_id"].as_str().unwrap_or_default().to_string();
+    if client_id.is_empty() {
+        return;
+    }
+    let seconds = value["elapsed_seconds"].as_i64().unwrap_or(0);
+    if client
+        .stop_work(Some(seconds), Some(&client_id))
+        .await
+        .is_ok()
+    {
+        let _ = crate::db::with_store(|store| {
+            store.delete_worklog(&client_id)?;
+            store.set_sync_state(K_PENDING_STOP, "")?;
+            store.set_sync_state(K_WORK, "")?;
+            store.set_sync_state(K_MONITOR, "")?;
+            Ok(())
+        });
+    }
+}
+
+/// Upload encrypted captures for the active monitoring session.
+pub async fn upload_pending(client: &ApiClient) -> usize {
+    let monitor = crate::db::with_store(|store| Ok(get(store, K_MONITOR)))
+        .ok()
+        .flatten();
+    let Some(monitor) = monitor else {
+        return 0;
+    };
+    let Some(device) = crate::device::stored_device_id().ok().flatten() else {
+        return 0;
+    };
+
+    let rows = crate::db::with_store(|store| store.due_screenshots(&Utc::now().to_rfc3339(), 10))
+        .unwrap_or_default();
+
+    let mut uploaded = 0;
+    for (id, captured_at, path, attempts) in rows {
+        let mark = |error: &str| {
+            let next = Utc::now() + crate::sync::backoff(attempts + 1);
+            let _ = crate::db::with_store(|store| {
+                store.mark_screenshot_attempt(
+                    &id,
+                    attempts + 1,
+                    Some(&next.to_rfc3339()),
+                    Some(error),
+                )
+            });
+        };
+
+        let blob = match std::fs::read(&path) {
+            Ok(blob) => blob,
+            Err(error) => {
+                mark(&error.to_string());
+                continue;
+            }
+        };
+        let png = match crate::capture::decrypt_frame(&blob) {
+            Ok(png) => png,
+            Err(error) => {
+                mark(&error.to_string());
+                continue;
+            }
+        };
+        let (width, height) = image::load_from_memory(&png)
+            .map(|image| (image.width().max(1), image.height().max(1)))
+            .unwrap_or((1, 1));
+
+        match client
+            .upload_screenshot(&monitor, &device, &captured_at, width, height, png)
+            .await
+        {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&path);
+                let _ = crate::db::with_store(|store| store.delete_screenshot_row(&id));
+                crate::transparency::log("capture.uploaded", json!({ "id": id }));
+                uploaded += 1;
+            }
+            Err(error) => mark(&error.to_string()),
+        }
+    }
+    uploaded
+}
+
+/// Activity heartbeat for the monitoring session, at most once a minute.
+pub async fn maybe_heartbeat(client: &ApiClient) {
+    let running = crate::db::with_store(|store| {
+        Ok(crate::timer::state(store)? == crate::timer::TimerState::Running)
+    })
+    .unwrap_or(false);
+    if !running {
+        return;
+    }
+    let Some(monitor) = crate::db::with_store(|store| Ok(get(store, K_MONITOR)))
+        .ok()
+        .flatten()
+    else {
+        return;
+    };
+    let last = crate::db::with_store(|store| Ok(get(store, K_LAST_HEARTBEAT)))
+        .ok()
+        .flatten()
+        .and_then(|value| chrono::DateTime::parse_from_rfc3339(&value).ok())
+        .map(|value| value.with_timezone(&Utc));
+    let due = last
+        .map(|last| (Utc::now() - last).num_seconds() >= 60)
+        .unwrap_or(true);
+    if !due {
+        return;
+    }
+    if client
+        .heartbeat_monitor(&monitor, 60, crate::idle::idle_seconds() as i64)
+        .await
+        .is_ok()
+    {
+        let _ = crate::db::with_store(|store| {
+            store.set_sync_state(K_LAST_HEARTBEAT, &Utc::now().to_rfc3339())
+        });
+    }
+}

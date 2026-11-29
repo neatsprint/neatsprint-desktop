@@ -450,6 +450,42 @@ impl LocalStore {
         Ok(())
     }
 
+    /// Encrypted frames whose retry time has arrived: (id, captured_at, path, attempts).
+    pub fn due_screenshots(
+        &self,
+        now: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, String, String, i64)>, DbError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, captured_at, COALESCE(blob_path, ''), attempts
+             FROM pending_screenshots
+             WHERE state = 'ENCRYPTED'
+               AND (next_attempt_at IS NULL OR next_attempt_at <= ?1)
+             ORDER BY captured_at
+             LIMIT ?2",
+        )?;
+        let rows = statement.query_map((now, limit as i64), |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn mark_screenshot_attempt(
+        &self,
+        id: &str,
+        attempts: i64,
+        next_attempt_at: Option<&str>,
+        error: Option<&str>,
+    ) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE pending_screenshots
+             SET attempts = ?2, next_attempt_at = ?3, last_error = ?4
+             WHERE id = ?1",
+            (id, attempts, next_attempt_at, error),
+        )?;
+        Ok(())
+    }
+
     /// Insert or refresh a task pulled from the server.
     pub fn upsert_task(&self, task: &CachedTask) -> Result<(), DbError> {
         self.conn.execute(

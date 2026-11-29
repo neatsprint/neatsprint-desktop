@@ -39,28 +39,27 @@ pub fn agent_status(app: tauri::AppHandle) -> AgentStatus {
 
 #[tauri::command]
 pub fn timer_status() -> Result<TimerSnapshot, String> {
-    db::with_store(timer::snapshot_now).map_err(|error| error.to_string())
+    db::with_store(crate::timer::snapshot_now).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub fn timer_start(item_id: Option<String>) -> Result<TimerSnapshot, String> {
-    db::with_store(|store| timer::start(store, item_id.as_deref()))
-        .map_err(|error| error.to_string())
+pub async fn timer_start(item_id: Option<String>) -> Result<TimerSnapshot, String> {
+    crate::live::start_timer(item_id.as_deref()).await
 }
 
 #[tauri::command]
-pub fn timer_pause() -> Result<TimerSnapshot, String> {
-    db::with_store(timer::pause).map_err(|error| error.to_string())
+pub async fn timer_pause() -> Result<TimerSnapshot, String> {
+    crate::live::pause_timer().await
 }
 
 #[tauri::command]
-pub fn timer_resume() -> Result<TimerSnapshot, String> {
-    db::with_store(timer::resume).map_err(|error| error.to_string())
+pub async fn timer_resume() -> Result<TimerSnapshot, String> {
+    crate::live::resume_timer().await
 }
 
 #[tauri::command]
-pub fn timer_stop() -> Result<TimerSnapshot, String> {
-    db::with_store(timer::stop).map_err(|error| error.to_string())
+pub async fn timer_stop() -> Result<TimerSnapshot, String> {
+    crate::live::stop_timer().await
 }
 
 /// Device identity: created on first run, public half only ever leaves the machine.

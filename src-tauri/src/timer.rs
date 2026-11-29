@@ -57,6 +57,8 @@ pub struct TimerSnapshot {
     pub idle_seconds: u64,
     pub item_id: Option<String>,
     pub queued_worklogs: i64,
+    pub client_id: Option<String>,
+    pub stopped_seconds: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -141,6 +143,8 @@ fn snapshot(state: &Persisted, store: &LocalStore, now: DateTime<Utc>) -> TimerS
         idle_seconds: crate::idle::idle_seconds(),
         item_id: state.item_id.clone(),
         queued_worklogs: store.pending_worklogs().unwrap_or(0),
+        client_id: None,
+        stopped_seconds: None,
     }
 }
 
@@ -248,8 +252,9 @@ fn stop_at(store: &LocalStore, now: DateTime<Utc>) -> Result<TimerSnapshot, DbEr
         let elapsed = elapsed_ms(&state, now);
         let seconds = (elapsed / 1000).max(1);
         let started = now - Duration::milliseconds(elapsed.max(1000));
+        let client_id = Uuid::new_v4().to_string();
         store.enqueue_worklog(
-            &Uuid::new_v4().to_string(),
+            &client_id,
             state.item_id.as_deref(),
             None,
             &started.to_rfc3339(),
@@ -259,6 +264,10 @@ fn stop_at(store: &LocalStore, now: DateTime<Utc>) -> Result<TimerSnapshot, DbEr
         )?;
         state = Persisted::default();
         save(store, &state)?;
+        let mut stopped = snapshot(&state, store, now);
+        stopped.client_id = Some(client_id);
+        stopped.stopped_seconds = Some(seconds);
+        return Ok(stopped);
     }
     Ok(snapshot(&state, store, now))
 }

@@ -78,6 +78,7 @@ type SyncReport = {
   skipped: number;
   failed: number;
   tasks: number;
+  uploaded: number;
   error: string | null;
 };
 
@@ -453,7 +454,7 @@ export default function App() {
       setStore(await invoke<DbStatus>("db_status"));
       setNotice(
         `Sync: ${report.pushed} pushed, ${report.skipped} already on server, ` +
-          `${report.failed} failed, ${report.tasks} tasks pulled.`,
+          `${report.failed} failed, ${report.tasks} tasks pulled, ${report.uploaded} captures uploaded.`,
       );
     } catch (reason) {
       setError(String(reason));

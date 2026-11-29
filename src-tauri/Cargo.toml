@@ -31,7 +31,7 @@ base64 = "0.22"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 keyring = { version = "3", features = ["windows-native", "apple-native"] }
 rand = "0.8"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking", "multipart"] }
 sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
 
