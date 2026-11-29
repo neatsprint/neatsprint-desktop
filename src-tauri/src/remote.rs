@@ -72,6 +72,9 @@ pub fn apply(store: &LocalStore, kind: &str) -> Result<DeviceState, crate::captu
             let _ = crate::timer::pause(store);
             set_state(store, DeviceState::Suspended)?;
         }
+        "RESUME" => {
+            set_state(store, DeviceState::Active)?;
+        }
         "REVOKE" => {
             let _ = crate::timer::pause(store);
             let _ = device::clear_identity();
@@ -163,6 +166,10 @@ mod tests {
         assert_eq!(state(&store).expect("state"), DeviceState::Suspended);
         assert_eq!(store.pending_worklogs().expect("queue"), 1);
 
+        apply(&store, "RESUME").expect("resume");
+        assert_eq!(state(&store).expect("state"), DeviceState::Active);
+
+        apply(&store, "SUSPEND").expect("suspend again");
         wipe_local(&store).expect("wipe");
         assert_eq!(store.pending_worklogs().expect("queue"), 0);
         assert_eq!(store.tasks().expect("tasks").len(), 0);
