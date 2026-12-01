@@ -469,6 +469,13 @@ impl ApiClient {
         Ok(Self::id_from(&value))
     }
 
+    pub async fn stop_monitoring(&self, session_id: &str) -> Result<(), DeviceError> {
+        let body = b"{}".to_vec();
+        self.signed_post(&format!("/monitor/sessions/{session_id}/stop"), body)
+            .await
+            .map(|_| ())
+    }
+
     pub async fn heartbeat_monitor(
         &self,
         session_id: &str,

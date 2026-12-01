@@ -41,6 +41,12 @@ async fn publish_start(item_id: Option<&str>) -> Result<(), String> {
 
     // Clear any stale server session left by a crash before opening a new one.
     let _ = client.stop_work(None, None).await;
+    if let Some(previous) = crate::db::with_store(|store| Ok(get(store, K_MONITOR)))
+        .ok()
+        .flatten()
+    {
+        let _ = client.stop_monitoring(&previous).await;
+    }
     let work = client
         .start_work(item_id)
         .await
@@ -92,6 +98,12 @@ pub async fn stop_timer() -> Result<TimerSnapshot, String> {
         let client = ApiClient::from_env();
         match client.stop_work(Some(seconds), Some(&client_id)).await {
             Ok(()) => {
+                if let Some(monitor) = crate::db::with_store(|store| Ok(get(store, K_MONITOR)))
+                    .ok()
+                    .flatten()
+                {
+                    let _ = client.stop_monitoring(&monitor).await;
+                }
                 let _ = crate::db::with_store(|store| {
                     store.delete_worklog(&client_id)?;
                     store.set_sync_state(K_WORK, "")?;
@@ -143,6 +155,12 @@ pub async fn retry_pending_stop(client: &ApiClient) {
         .await
         .is_ok()
     {
+        if let Some(monitor) = crate::db::with_store(|store| Ok(get(store, K_MONITOR)))
+            .ok()
+            .flatten()
+        {
+            let _ = client.stop_monitoring(&monitor).await;
+        }
         let _ = crate::db::with_store(|store| {
             store.delete_worklog(&client_id)?;
             store.set_sync_state(K_PENDING_STOP, "")?;
