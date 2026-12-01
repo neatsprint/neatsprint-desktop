@@ -25,12 +25,59 @@ fn get(store: &LocalStore, key: &str) -> Option<String> {
 }
 
 pub async fn start_timer(item_id: Option<&str>) -> Result<TimerSnapshot, String> {
+    let was_idle =
+        crate::db::with_store(crate::timer::is_idle).map_err(|error| error.to_string())?;
     let snapshot = crate::db::with_store(|store| crate::timer::start(store, item_id))
         .map_err(|error| error.to_string())?;
-    if let Err(error) = publish_start(snapshot.item_id.as_deref()).await {
+    // Starting while running or paused is a no-op; opening a second server session would
+    // double-count the same minutes.
+    if !was_idle {
+        return Ok(snapshot);
+    }
+    let live = publish_start(snapshot.item_id.as_deref()).await;
+    if let Err(error) = &live {
         tracing::warn!(%error, "live session unavailable; using the local queue");
     }
+    // Only try the status change when the server session opened, so an offline start does not
+    // queue two more doomed requests. It is best effort: the timer must never depend on it.
+    if live.is_ok() {
+        if let Some(item_id) = snapshot.item_id.as_deref() {
+            if let Err(error) = mark_in_progress(item_id).await {
+                crate::transparency::log(
+                    "task.transition_failed",
+                    json!({ "item_id": item_id, "error": error }),
+                );
+            }
+        }
+    }
     Ok(snapshot)
+}
+
+/// Move a `TODO` item to `IN_PROGRESS` when its timer starts (server-side, then the cache).
+async fn mark_in_progress(item_id: &str) -> Result<bool, String> {
+    let client = ApiClient::from_env();
+    let status = client
+        .fetch_item_status(item_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    if !should_mark_in_progress(&status) {
+        return Ok(false);
+    }
+    client
+        .transition_item(item_id, "IN_PROGRESS")
+        .await
+        .map_err(|error| error.to_string())?;
+    crate::db::with_store(|store| store.set_task_status(item_id, "IN_PROGRESS"))
+        .map_err(|error| error.to_string())?;
+    crate::transparency::log(
+        "task.transitioned",
+        json!({ "item_id": item_id, "from": "TODO", "to": "IN_PROGRESS" }),
+    );
+    Ok(true)
+}
+
+fn should_mark_in_progress(status: &str) -> bool {
+    status == "TODO"
 }
 
 async fn publish_start(item_id: Option<&str>) -> Result<(), String> {
@@ -274,5 +321,21 @@ pub async fn maybe_heartbeat(client: &ApiClient) {
         let _ = crate::db::with_store(|store| {
             store.set_sync_state(K_LAST_HEARTBEAT, &Utc::now().to_rfc3339())
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_mark_in_progress;
+
+    #[test]
+    fn only_todo_items_move_to_in_progress() {
+        assert!(should_mark_in_progress("TODO"));
+        for status in ["IN_PROGRESS", "IN_REVIEW", "BLOCKED", "DONE", ""] {
+            assert!(
+                !should_mark_in_progress(status),
+                "{status} must not be moved by starting a timer"
+            );
+        }
     }
 }
