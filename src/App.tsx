@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import appIcon from "./assets/app-icon.png";
 
@@ -15,6 +15,21 @@ type DeviceStatus = {
   deviceId: string;
   publicKey: string;
   signedIn: boolean;
+};
+
+type DeviceLinkSession = {
+  linkId: string;
+  userCode: string;
+  verificationUrl: string;
+  verificationUrlComplete: string;
+  publicKeyFingerprint: string;
+  expiresIn: number;
+};
+
+type DeviceLinkStatus = {
+  status: "PENDING" | "SIGNED_IN" | "DENIED" | "EXPIRED";
+  deviceId: string | null;
+  email: string | null;
 };
 
 type DbStatus = {
@@ -138,6 +153,11 @@ export default function App() {
   const [email, setEmail] = useState("owner@acme-labs.com");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
+  const [link, setLink] = useState<DeviceLinkSession | null>(null);
+  const [linking, setLinking] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [accountEmail, setAccountEmail] = useState<string | null>(null);
+  const linkPollId = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [store, setStore] = useState<DbStatus | null>(null);
@@ -481,6 +501,78 @@ export default function App() {
     }
   }
 
+  async function startBrowserSignIn() {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    setCopied(false);
+    try {
+      const session = await invoke<DeviceLinkSession>("device_link_start");
+      setLink(session);
+      await invoke("device_link_open", { url: session.verificationUrl });
+      setBusy(false);
+      void pollLink();
+    } catch (reason) {
+      setError(String(reason));
+      setBusy(false);
+    }
+  }
+
+  async function pollLink() {
+    const token = ++linkPollId.current;
+    setLinking(true);
+    try {
+      while (linkPollId.current === token) {
+        const result = await invoke<DeviceLinkStatus>("device_link_poll");
+        if (linkPollId.current !== token) return;
+        if (result.status === "SIGNED_IN") {
+          setLink(null);
+          setAccountEmail(result.email);
+          setNotice(
+            result.email
+              ? `Signed in as ${result.email}. This device is registered.`
+              : "This device is registered and signed in.",
+          );
+          await load();
+          return;
+        }
+        if (result.status === "DENIED") {
+          setLink(null);
+          setError("The sign-in request was denied.");
+          return;
+        }
+        if (result.status === "EXPIRED") {
+          setLink(null);
+          setError("The code expired. Generate a new one.");
+          return;
+        }
+      }
+    } catch (reason) {
+      if (linkPollId.current === token) setError(String(reason));
+    } finally {
+      if (linkPollId.current === token) setLinking(false);
+    }
+  }
+
+  async function cancelLink() {
+    linkPollId.current += 1;
+    await invoke("device_link_cancel").catch(() => undefined);
+    setLink(null);
+    setLinking(false);
+    setBusy(false);
+    setNotice("Browser sign-in cancelled.");
+  }
+
+  async function copyLink() {
+    if (!link) return;
+    try {
+      await navigator.clipboard.writeText(link.verificationUrlComplete);
+      setCopied(true);
+    } catch {
+      setError("Could not copy the link. Select and copy it manually.");
+    }
+  }
+
   async function probe() {
     setBusy(true);
     setError(null);
@@ -540,6 +632,12 @@ export default function App() {
                 <dt>Device ID</dt>
                 <dd className="mono">{device?.deviceId || "Not registered"}</dd>
               </div>
+              {accountEmail ? (
+                <div>
+                  <dt>Account</dt>
+                  <dd>{accountEmail}</dd>
+                </div>
+              ) : null}
               <div>
                 <dt>Status</dt>
                 <dd>Signed in · requests are signed</dd>
@@ -554,36 +652,84 @@ export default function App() {
               </button>
             </div>
           </>
-        ) : (
-          <form onSubmit={(event) => void connect(event)} className="stack">
+        ) : link ? (
+          <div className="stack">
+            <p className="muted">Open the browser and approve this code:</p>
+            <p className="mono link-code">{link.userCode}</p>
+            <dl className="facts">
+              <div>
+                <dt>Key fingerprint</dt>
+                <dd className="mono">{link.publicKeyFingerprint}</dd>
+              </div>
+              <div>
+                <dt>Expires</dt>
+                <dd>{Math.max(1, Math.round(link.expiresIn / 60))} minutes</dd>
+              </div>
+            </dl>
+            <div className="row">
+              <button
+                type="button"
+                onClick={() =>
+                  void invoke("device_link_open", { url: link.verificationUrl }).catch((reason) =>
+                    setError(String(reason)),
+                  )
+                }
+              >
+                Open browser again
+              </button>
+              <button type="button" onClick={() => void copyLink()}>
+                {copied ? "Link copied" : "Copy link"}
+              </button>
+              <button type="button" onClick={() => void cancelLink()}>
+                Cancel
+              </button>
+            </div>
             <p className="muted">
-              Sign in to register this device. The key pair stays in Windows Credential Manager;
-              only the public key reaches the server.
+              Only approve the code if it matches this app. NeatSprint never calls or emails you to
+              approve a device.
             </p>
-            <label>
-              <span>Email</span>
-              <input
-                type="email"
-                value={email}
-                autoComplete="username"
-                onChange={(event) => setEmail(event.target.value)}
-                required
-              />
-            </label>
-            <label>
-              <span>Password</span>
-              <input
-                type="password"
-                value={password}
-                autoComplete="current-password"
-                onChange={(event) => setPassword(event.target.value)}
-                required
-              />
-            </label>
-            <button type="submit" className="primary" disabled={busy}>
-              {busy ? "Connecting…" : "Connect this device"}
+            {linking ? <p className="muted">Waiting for approval…</p> : null}
+          </div>
+        ) : (
+          <div className="stack">
+            <p className="muted">
+              Sign in with Google or another browser session, or use your email and password.
+            </p>
+            <button
+              type="button"
+              className="primary"
+              onClick={() => void startBrowserSignIn()}
+              disabled={busy}
+            >
+              {busy ? "Opening…" : "Sign in with your browser"}
             </button>
-          </form>
+            <p className="muted">or email</p>
+            <form onSubmit={(event) => void connect(event)} className="stack">
+              <label>
+                <span>Email</span>
+                <input
+                  type="email"
+                  value={email}
+                  autoComplete="username"
+                  onChange={(event) => setEmail(event.target.value)}
+                  required
+                />
+              </label>
+              <label>
+                <span>Password</span>
+                <input
+                  type="password"
+                  value={password}
+                  autoComplete="current-password"
+                  onChange={(event) => setPassword(event.target.value)}
+                  required
+                />
+              </label>
+              <button type="submit" className="primary" disabled={busy}>
+                {busy ? "Connecting…" : "Connect this device"}
+              </button>
+            </form>
+          </div>
         )}
       </section>
 

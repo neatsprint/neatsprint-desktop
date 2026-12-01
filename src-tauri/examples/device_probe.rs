@@ -26,6 +26,7 @@ async fn main() {
         .register_device(
             &unbound.access_token,
             "M3-T23 probe",
+            "WINDOWS",
             &identity.public_key_b64(),
         )
         .await

@@ -150,20 +150,25 @@ impl DeviceIdentity {
         path: &str,
         body: &[u8],
     ) -> Result<(String, String), DeviceError> {
+        let device_id = self.require_device_id()?.to_string();
+        let proof = self.sign_proof(method, path, body)?;
+        Ok((device_id, proof))
+    }
+
+    /// Sign one request without a registered device id (device-link polling).
+    pub fn sign_proof(&self, method: &str, path: &str, body: &[u8]) -> Result<String, DeviceError> {
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| DeviceError::Clock)?
             .as_secs();
-        let device_id = self.require_device_id()?.to_string();
         let nonce = Uuid::new_v4().to_string();
         let body_hash = hex_sha256(body);
         let message = canonical_message(method, path, timestamp, &nonce, &body_hash);
         let signature = self.signing.sign(message.as_bytes());
-        let proof = format!(
+        Ok(format!(
             "v1:{timestamp}:{nonce}:{body_hash}:{}",
             STANDARD.encode(signature.to_bytes())
-        );
-        Ok((device_id, proof))
+        ))
     }
 }
 

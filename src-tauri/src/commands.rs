@@ -78,26 +78,12 @@ pub fn device_status() -> Result<DeviceStatus, String> {
 pub async fn connect(email: String, password: String) -> Result<DeviceStatus, String> {
     let client = ApiClient::from_env();
     let mut identity = DeviceIdentity::load_or_create().map_err(message)?;
-    let device_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Desktop agent".to_string());
-
     let unbound = client.login(&email, &password).await.map_err(message)?;
-    let record = client
-        .register_device(
-            &unbound.access_token,
-            &device_name,
-            &identity.public_key_b64(),
-        )
+    let finished = crate::device_link::finish_sign_in(unbound, &mut identity)
         .await
         .map_err(message)?;
-    identity.set_server_device_id(&record.id).map_err(message)?;
-    let bound = client
-        .bind_session(&unbound.access_token, &identity)
-        .await
-        .map_err(message)?;
-    device::store_tokens(&bound).map_err(message)?;
-
     Ok(DeviceStatus {
-        device_id: record.id,
+        device_id: finished.device_id,
         public_key: identity.public_key_b64(),
         signed_in: true,
     })
@@ -307,5 +293,5 @@ pub fn db_status() -> Result<crate::db::StoreStatus, String> {
 /// Forget the local tokens (the device key pair stays in the keychain).
 #[tauri::command]
 pub fn sign_out() -> Result<(), String> {
-    device::clear_tokens().map_err(message)
+    crate::device_link::sign_out().map_err(message)
 }

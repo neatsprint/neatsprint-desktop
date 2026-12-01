@@ -360,3 +360,11 @@ input:focus {
   width: 15px;
   height: 15px;
 }
+
+.link-code {
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  text-align: center;
+  padding: 10px 0;
+}

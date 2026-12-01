@@ -10,6 +10,7 @@ mod commands;
 pub mod crash;
 pub mod db;
 pub mod device;
+pub mod device_link;
 pub mod diagnostics;
 mod idle;
 pub mod live;
@@ -52,6 +53,10 @@ pub fn run() {
             commands::agent_status,
             commands::device_status,
             commands::connect,
+            device_link::device_link_start,
+            device_link::device_link_open,
+            device_link::device_link_poll,
+            device_link::device_link_cancel,
             commands::signed_probe,
             commands::db_status,
             commands::sync_tasks,
