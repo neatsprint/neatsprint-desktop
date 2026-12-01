@@ -106,13 +106,7 @@ pub async fn sync_tasks() -> Result<usize, String> {
     let client = ApiClient::from_env();
     let tasks = client.fetch_my_tasks().await.map_err(message)?;
     let count = tasks.len();
-    db::with_store(|store| {
-        for task in &tasks {
-            store.upsert_task(task)?;
-        }
-        Ok(())
-    })
-    .map_err(|error| error.to_string())?;
+    db::with_store(|store| store.replace_tasks(&tasks)).map_err(|error| error.to_string())?;
     Ok(count)
 }
 
@@ -290,8 +284,8 @@ pub fn db_status() -> Result<crate::db::StoreStatus, String> {
         .map_err(|error| error.to_string())
 }
 
-/// Forget the local tokens (the device key pair stays in the keychain).
+/// Forget the local tokens and any cached account data (the device key pair stays).
 #[tauri::command]
 pub fn sign_out() -> Result<(), String> {
-    crate::device_link::sign_out().map_err(message)
+    crate::device_link::sign_out()
 }

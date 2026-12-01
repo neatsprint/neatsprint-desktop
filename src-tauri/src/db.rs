@@ -509,7 +509,11 @@ impl LocalStore {
 
     /// Insert or refresh a task pulled from the server.
     pub fn upsert_task(&self, task: &CachedTask) -> Result<(), DbError> {
-        self.conn.execute(
+        Self::insert_task(&self.conn, task)
+    }
+
+    fn insert_task(conn: &rusqlite::Connection, task: &CachedTask) -> Result<(), DbError> {
+        conn.execute(
             "INSERT INTO local_tasks (id, project_id, sprint_id, key, title, status, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(id) DO UPDATE SET
@@ -529,6 +533,20 @@ impl LocalStore {
                 task.updated_at
             ],
         )?;
+        Ok(())
+    }
+
+    /// Replace the cached task list with the server's current "my tasks" set.
+    ///
+    /// The agent holds one account at a time, so a pull or a sign-in must not leave another
+    /// user's assignments behind (see the account-switch report for Olivia/Laksiri).
+    pub fn replace_tasks(&self, tasks: &[CachedTask]) -> Result<(), DbError> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM local_tasks", [])?;
+        for task in tasks {
+            Self::insert_task(&tx, task)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -717,5 +735,41 @@ mod tests {
         );
 
         assert!(plain_open_fails(&db_path));
+    }
+
+    #[test]
+    fn replacing_tasks_drops_the_previous_account() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = LocalStore::open_with(dir.path(), &[9u8; 32]).expect("open store");
+        let task = |id: &str, key: &str| super::CachedTask {
+            id: id.to_string(),
+            project_id: "project".to_string(),
+            sprint_id: None,
+            key: key.to_string(),
+            title: format!("Task {key}"),
+            status: "TODO".to_string(),
+            updated_at: "2026-11-28T00:00:00Z".to_string(),
+        };
+
+        store
+            .replace_tasks(&[task("a", "AUTH-1"), task("b", "FLOWX-1")])
+            .expect("seed tasks");
+        assert_eq!(store.tasks().expect("list tasks").len(), 2);
+
+        // A pull for another account returns a different set; the old rows must disappear.
+        store
+            .replace_tasks(&[task("b", "FLOWX-1"), task("c", "PLANX-1")])
+            .expect("replace tasks");
+        let keys = store
+            .tasks()
+            .expect("list tasks")
+            .into_iter()
+            .map(|task| task.key)
+            .collect::<Vec<_>>();
+        assert_eq!(keys, ["FLOWX-1", "PLANX-1"]);
+
+        // Signing out clears the cache without touching the device identity.
+        store.replace_tasks(&[]).expect("clear tasks");
+        assert!(store.tasks().expect("list tasks").is_empty());
     }
 }
