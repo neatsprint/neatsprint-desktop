@@ -491,6 +491,7 @@ export default function App() {
     try {
       const bound = await invoke<DeviceStatus>("connect", { email, password });
       setDevice(bound);
+      setAccountEmail(email);
       setPassword("");
       setNotice("This device is registered and signed in.");
       await load();
@@ -509,9 +510,12 @@ export default function App() {
     try {
       const session = await invoke<DeviceLinkSession>("device_link_start");
       setLink(session);
-      await invoke("device_link_open", { url: session.verificationUrl });
       setBusy(false);
       void pollLink();
+      // A headless or remote host may have no system browser: keep the link panel usable.
+      void invoke("device_link_open", { url: session.verificationUrl }).catch((reason) =>
+        setError(`${String(reason)} Use "Copy link" instead.`),
+      );
     } catch (reason) {
       setError(String(reason));
       setBusy(false);
@@ -589,6 +593,7 @@ export default function App() {
 
   async function signOut() {
     await invoke("sign_out").catch((reason) => setError(String(reason)));
+    setAccountEmail(null);
     setNotice("Signed out on this device.");
     await load();
   }
