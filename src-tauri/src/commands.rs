@@ -66,10 +66,15 @@ pub async fn timer_stop() -> Result<TimerSnapshot, String> {
 #[tauri::command]
 pub fn device_status() -> Result<DeviceStatus, String> {
     let identity = DeviceIdentity::load_or_create().map_err(message)?;
+    let email = db::with_store(|store| store.sync_state(db::ACCOUNT_EMAIL))
+        .ok()
+        .flatten()
+        .filter(|value| !value.is_empty());
     Ok(DeviceStatus {
         device_id: identity.device_id.clone().unwrap_or_default(),
         public_key: identity.public_key_b64(),
         signed_in: device::signed_in(),
+        email,
     })
 }
 
@@ -86,6 +91,7 @@ pub async fn connect(email: String, password: String) -> Result<DeviceStatus, St
         device_id: finished.device_id,
         public_key: identity.public_key_b64(),
         signed_in: true,
+        email: Some(finished.email),
     })
 }
 

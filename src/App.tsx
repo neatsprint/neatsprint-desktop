@@ -15,6 +15,7 @@ type DeviceStatus = {
   deviceId: string;
   publicKey: string;
   signedIn: boolean;
+  email: string | null;
 };
 
 type DeviceLinkSession = {
@@ -156,7 +157,6 @@ export default function App() {
   const [link, setLink] = useState<DeviceLinkSession | null>(null);
   const [linking, setLinking] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [accountEmail, setAccountEmail] = useState<string | null>(null);
   const linkPollId = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -495,7 +495,6 @@ export default function App() {
     try {
       const bound = await invoke<DeviceStatus>("connect", { email, password });
       setDevice(bound);
-      setAccountEmail(email);
       setPassword("");
       setNotice("This device is registered and signed in.");
       await load();
@@ -535,7 +534,6 @@ export default function App() {
         if (linkPollId.current !== token) return;
         if (result.status === "SIGNED_IN") {
           setLink(null);
-          setAccountEmail(result.email);
           setNotice(
             result.email
               ? `Signed in as ${result.email}. This device is registered.`
@@ -597,7 +595,6 @@ export default function App() {
 
   async function signOut() {
     await invoke("sign_out").catch((reason) => setError(String(reason)));
-    setAccountEmail(null);
     setNotice("Signed out on this device.");
     await load();
   }
@@ -641,10 +638,10 @@ export default function App() {
                 <dt>Device ID</dt>
                 <dd className="mono">{device?.deviceId || "Not registered"}</dd>
               </div>
-              {accountEmail ? (
+              {device?.email ? (
                 <div>
                   <dt>Account</dt>
-                  <dd>{accountEmail}</dd>
+                  <dd>{device.email}</dd>
                 </div>
               ) : null}
               <div>

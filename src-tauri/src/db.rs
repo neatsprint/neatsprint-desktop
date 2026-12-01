@@ -22,6 +22,9 @@ use serde::{Deserialize, Serialize};
 use crate::device::KEYCHAIN_SERVICE;
 
 pub const SCHEMA_VERSION: i64 = 2;
+
+/// Sync-state key holding the signed-in account's email, shown in the agent UI.
+pub const ACCOUNT_EMAIL: &str = "account.email";
 /// One queued capture: id, captured_at, blob path, attempts, monitoring session.
 pub type DueScreenshot = (String, String, String, i64, Option<String>);
 const WRAP_SECRET_ENTRY: &str = "db-wrap-secret";
