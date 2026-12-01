@@ -49,6 +49,10 @@ pub fn backoff(attempts: i64) -> Duration {
     }
 }
 
+fn settle_error(store: &LocalStore, error: Option<&str>) -> Result<(), DbError> {
+    store.set_sync_state(KEY_LAST_ERROR, error.unwrap_or_default())
+}
+
 pub fn status(store: &LocalStore) -> Result<SyncStatus, DbError> {
     Ok(SyncStatus {
         pending_worklogs: store.pending_worklogs()?,
@@ -114,7 +118,7 @@ pub async fn run_once(client: &ApiClient) -> SyncReport {
                             store.delete_worklog(id)?;
                         }
                         store.set_sync_state(KEY_LAST_PUSH, &Utc::now().to_rfc3339())?;
-                        store.set_sync_state(KEY_LAST_ERROR, "")?;
+                        settle_error(store, None)?;
                         Ok(())
                     });
                 }
@@ -139,7 +143,7 @@ pub async fn run_once(client: &ApiClient) -> SyncReport {
                                 Some(&message),
                             )?;
                         }
-                        store.set_sync_state(KEY_LAST_ERROR, &message)?;
+                        settle_error(store, Some(&message))?;
                         Ok(())
                     });
                     report.failed = batch.len();
@@ -151,6 +155,7 @@ pub async fn run_once(client: &ApiClient) -> SyncReport {
         Err(error) => report.error = Some(error.to_string()),
     }
 
+    let clear_error = report.error.is_none();
     match client.fetch_my_tasks().await {
         Ok(tasks) => {
             report.tasks = tasks.len();
@@ -160,12 +165,17 @@ pub async fn run_once(client: &ApiClient) -> SyncReport {
                     store.upsert_task(task)?;
                 }
                 store.set_sync_state(KEY_LAST_PULL, &Utc::now().to_rfc3339())?;
+                if clear_error {
+                    settle_error(store, None)?;
+                }
                 Ok(())
             });
         }
         Err(error) => {
             if report.error.is_none() {
-                report.error = Some(error.to_string());
+                let message = error.to_string();
+                report.error = Some(message.clone());
+                let _ = crate::db::with_store(|store| settle_error(store, Some(&message)));
             }
         }
     }
@@ -237,6 +247,27 @@ mod tests {
         assert_eq!(backoff(2), Duration::minutes(10));
         assert_eq!(backoff(3), Duration::minutes(30));
         assert_eq!(backoff(9), Duration::hours(1));
+    }
+
+    #[test]
+    fn clearing_the_error_resets_the_status() {
+        let (_dir, store) = store();
+        store
+            .set_sync_state(super::KEY_LAST_ERROR, "network down")
+            .expect("seed error");
+        assert_eq!(
+            status(&store).expect("status").last_error.as_deref(),
+            Some("network down")
+        );
+
+        super::settle_error(&store, None).expect("clear");
+        assert!(status(&store).expect("status").last_error.is_none());
+
+        super::settle_error(&store, Some("still down")).expect("set");
+        assert_eq!(
+            status(&store).expect("status").last_error.as_deref(),
+            Some("still down")
+        );
     }
 
     #[test]
