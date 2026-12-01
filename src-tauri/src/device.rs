@@ -72,6 +72,7 @@ pub struct DeviceStatus {
     pub device_id: String,
     pub public_key: String,
     pub signed_in: bool,
+    pub email: Option<String>,
 }
 
 pub struct DeviceIdentity {

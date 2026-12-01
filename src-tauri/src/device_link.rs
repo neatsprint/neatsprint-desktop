@@ -132,6 +132,8 @@ pub async fn finish_sign_in(
     }
 
     let me = client.fetch_me().await?;
+    let _ =
+        crate::db::with_store(|store| store.set_sync_state(crate::db::ACCOUNT_EMAIL, &me.email));
     Ok(FinishedSignIn {
         device_id: record.id,
         email: me.email,
@@ -255,7 +257,11 @@ pub async fn device_link_poll() -> Result<DeviceLinkStatus, String> {
 pub fn sign_out() -> Result<(), String> {
     clear_pending();
     device::clear_tokens().map_err(|error| error.to_string())?;
-    crate::db::with_store(|store| store.replace_tasks(&[])).map_err(|error| error.to_string())?;
+    crate::db::with_store(|store| {
+        store.replace_tasks(&[])?;
+        store.set_sync_state(crate::db::ACCOUNT_EMAIL, "")
+    })
+    .map_err(|error| error.to_string())?;
     Ok(())
 }
 
