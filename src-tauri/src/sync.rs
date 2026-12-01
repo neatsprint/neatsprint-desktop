@@ -161,9 +161,7 @@ pub async fn run_once(client: &ApiClient) -> SyncReport {
             report.tasks = tasks.len();
             crate::transparency::log("sync.pull", serde_json::json!({ "tasks": report.tasks }));
             let _ = crate::db::with_store(|store| {
-                for task in &tasks {
-                    store.upsert_task(task)?;
-                }
+                store.replace_tasks(&tasks)?;
                 store.set_sync_state(KEY_LAST_PULL, &Utc::now().to_rfc3339())?;
                 if clear_error {
                     settle_error(store, None)?;

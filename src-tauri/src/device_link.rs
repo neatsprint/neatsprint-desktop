@@ -124,6 +124,13 @@ pub async fn finish_sign_in(
     identity.set_server_device_id(&record.id)?;
     let bound = client.bind_session(&tokens.access_token, identity).await?;
     device::store_tokens(&bound)?;
+
+    // Account switch: never show the previous user's assignments while the new pull runs.
+    let _ = crate::db::with_store(|store| store.replace_tasks(&[]));
+    if let Ok(tasks) = client.fetch_my_tasks().await {
+        let _ = crate::db::with_store(|store| store.replace_tasks(&tasks));
+    }
+
     let me = client.fetch_me().await?;
     Ok(FinishedSignIn {
         device_id: record.id,
@@ -245,9 +252,11 @@ pub async fn device_link_poll() -> Result<DeviceLinkStatus, String> {
     }
 }
 
-pub fn sign_out() -> Result<(), DeviceError> {
+pub fn sign_out() -> Result<(), String> {
     clear_pending();
-    device::clear_tokens()
+    device::clear_tokens().map_err(|error| error.to_string())?;
+    crate::db::with_store(|store| store.replace_tasks(&[])).map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 #[cfg(test)]
