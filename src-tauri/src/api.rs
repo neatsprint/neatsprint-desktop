@@ -49,6 +49,25 @@ struct RefreshResponse {
     refresh_token: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct DeviceLinkStart {
+    pub link_id: String,
+    pub user_code: String,
+    pub verification_url: String,
+    pub verification_url_complete: String,
+    pub public_key_fingerprint: String,
+    pub expires_in: i64,
+    pub interval: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Me {
+    pub id: String,
+    pub email: String,
+    pub full_name: String,
+    pub tenant_id: String,
+}
+
 #[derive(Debug, Serialize)]
 pub struct SyncEntry {
     pub client_id: String,
@@ -138,6 +157,7 @@ impl ApiClient {
         &self,
         token: &str,
         name: &str,
+        platform: &str,
         public_key: &str,
     ) -> Result<DeviceRecord, DeviceError> {
         let response = self
@@ -146,7 +166,7 @@ impl ApiClient {
             .bearer_auth(token)
             .json(&RegisterBody {
                 name,
-                platform: "WINDOWS",
+                platform,
                 public_key,
             })
             .send()
@@ -201,6 +221,78 @@ impl ApiClient {
             access_token: refreshed.access_token,
             refresh_token: refreshed.refresh_token,
         })
+    }
+
+    /// Start a browser-mediated device link (ADR-021).
+    pub async fn device_link_start(
+        &self,
+        device_name: &str,
+        platform: &str,
+        public_key: &str,
+        code_challenge: &str,
+        agent_version: &str,
+    ) -> Result<DeviceLinkStart, DeviceError> {
+        let response = self
+            .http
+            .post(self.url("/auth/device-link/start"))
+            .json(&json!({
+                "device_name": device_name,
+                "platform": platform,
+                "public_key": public_key,
+                "code_challenge": code_challenge,
+                "agent_version": agent_version,
+            }))
+            .send()
+            .await?;
+        let result = self.succeed(response).await;
+        transparency::log("device_link.start", json!({ "ok": result.is_ok() }));
+        result
+    }
+
+    /// Long-poll an approved link. `Ok(None)` means "still pending".
+    pub async fn device_link_poll(
+        &self,
+        link_id: &str,
+        code_verifier: &str,
+        identity: &DeviceIdentity,
+    ) -> Result<Option<TokenPair>, DeviceError> {
+        let body = serde_json::to_vec(&json!({
+            "link_id": link_id,
+            "code_verifier": code_verifier,
+        }))
+        .map_err(|error| DeviceError::Api(error.to_string()))?;
+        let proof = identity.sign_proof("POST", "/api/v1/auth/device-link/poll", &body)?;
+        let response = self
+            .http
+            .post(self.url("/auth/device-link/poll?wait=20"))
+            .header("Content-Type", "application/json")
+            .header("X-Device-Proof", proof)
+            .body(body)
+            .send()
+            .await?;
+        let status = response.status().as_u16();
+        if status == 202 {
+            return Ok(None);
+        }
+        if status == 200 {
+            let tokens = self.succeed(response).await?;
+            transparency::log("device_link.exchange", json!({ "ok": true }));
+            return Ok(Some(tokens));
+        }
+        let body = response.text().await.unwrap_or_default();
+        let problem: Problem = serde_json::from_str(&body).unwrap_or(Problem {
+            code: None,
+            detail: None,
+        });
+        Err(DeviceError::Api(
+            problem.code.unwrap_or_else(|| status.to_string()),
+        ))
+    }
+
+    pub async fn fetch_me(&self) -> Result<Me, DeviceError> {
+        let value = self.signed_get("/auth/me").await?;
+        serde_json::from_value(value)
+            .map_err(|error| DeviceError::Api(format!("unexpected response: {error}")))
     }
 
     /// GET with a device proof. Mints a fresh access token from the refresh token
