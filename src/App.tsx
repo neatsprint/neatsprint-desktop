@@ -271,6 +271,10 @@ export default function App() {
         itemId: action === "start" ? selectedId : null,
       });
       setTimer(next);
+      if (action === "start") {
+        // The agent moves a TODO task to IN_PROGRESS when the session opens.
+        setTasks(await invoke<CachedTask[]>("cached_tasks"));
+      }
       if (action === "stop") {
         setNotice("Timer stopped; the entry is queued for sync.");
         setStore(await invoke<DbStatus>("db_status"));

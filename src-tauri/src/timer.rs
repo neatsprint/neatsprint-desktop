@@ -189,6 +189,11 @@ pub fn start(store: &LocalStore, item_id: Option<&str>) -> Result<TimerSnapshot,
     start_at(store, item_id, Utc::now())
 }
 
+/// True when the timer is idle, i.e. `start` would open a new session.
+pub fn is_idle(store: &LocalStore) -> Result<bool, DbError> {
+    Ok(load(store)?.state == TimerState::Idle)
+}
+
 fn start_at(
     store: &LocalStore,
     item_id: Option<&str>,
@@ -276,7 +281,7 @@ fn stop_at(store: &LocalStore, now: DateTime<Utc>) -> Result<TimerSnapshot, DbEr
 mod tests {
     use chrono::{Duration, TimeZone, Utc};
 
-    use super::{pause_at, resume_at, snapshot_at, start_at, stop_at, TimerState};
+    use super::{is_idle, pause_at, resume_at, snapshot_at, start_at, stop_at, TimerState};
     use crate::db::LocalStore;
 
     const SECRET: [u8; 32] = [9u8; 32];
@@ -290,6 +295,18 @@ mod tests {
     fn at(hour: u32, minute: u32, second: u32) -> chrono::DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 11, 28, hour, minute, second)
             .unwrap()
+    }
+
+    #[test]
+    fn idle_flag_guards_a_second_start() {
+        let (_dir, store) = store();
+        assert!(is_idle(&store).expect("idle"));
+        start_at(&store, Some("item-1"), at(9, 0, 0)).expect("start");
+        assert!(!is_idle(&store).expect("running"));
+        pause_at(&store, at(9, 0, 30)).expect("pause");
+        assert!(!is_idle(&store).expect("paused"));
+        stop_at(&store, at(9, 1, 0)).expect("stop");
+        assert!(is_idle(&store).expect("idle again"));
     }
 
     #[test]

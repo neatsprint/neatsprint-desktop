@@ -550,6 +550,15 @@ impl LocalStore {
         Ok(())
     }
 
+    /// Reflect a status the agent changed on the server so the task list updates immediately.
+    pub fn set_task_status(&self, id: &str, status: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE local_tasks SET status = ?2 WHERE id = ?1",
+            rusqlite::params![id, status],
+        )?;
+        Ok(())
+    }
+
     /// Cached tasks ordered for quick switching: active work first, Done last.
     pub fn tasks(&self) -> Result<Vec<CachedTask>, DbError> {
         let mut statement = self.conn.prepare(
@@ -771,5 +780,31 @@ mod tests {
         // Signing out clears the cache without touching the device identity.
         store.replace_tasks(&[]).expect("clear tasks");
         assert!(store.tasks().expect("list tasks").is_empty());
+    }
+
+    #[test]
+    fn setting_a_status_updates_only_the_target_task() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = LocalStore::open_with(dir.path(), &[11u8; 32]).expect("open store");
+        let task = |id: &str, key: &str, status: &str| super::CachedTask {
+            id: id.to_string(),
+            project_id: "project".to_string(),
+            sprint_id: None,
+            key: key.to_string(),
+            title: format!("Task {key}"),
+            status: status.to_string(),
+            updated_at: "2026-11-28T00:00:00Z".to_string(),
+        };
+        store
+            .replace_tasks(&[task("a", "AUTH-1", "TODO"), task("b", "AUTH-2", "TODO")])
+            .expect("seed tasks");
+
+        store
+            .set_task_status("a", "IN_PROGRESS")
+            .expect("set status");
+        let rows = store.tasks().expect("list tasks");
+        assert_eq!(rows[0].id, "a");
+        assert_eq!(rows[0].status, "IN_PROGRESS");
+        assert_eq!(rows[1].status, "TODO", "other tasks stay untouched");
     }
 }

@@ -295,6 +295,28 @@ impl ApiClient {
             .map_err(|error| DeviceError::Api(format!("unexpected response: {error}")))
     }
 
+    /// Fresh status of one backlog item, read before a timer-driven transition.
+    pub async fn fetch_item_status(&self, item_id: &str) -> Result<String, DeviceError> {
+        #[derive(Deserialize)]
+        struct Item {
+            status: String,
+        }
+        let value = self
+            .signed_get(&format!("/tasks/backlog/{item_id}"))
+            .await?;
+        let item: Item = serde_json::from_value(value)
+            .map_err(|error| DeviceError::Api(format!("unexpected item: {error}")))?;
+        Ok(item.status)
+    }
+
+    pub async fn transition_item(&self, item_id: &str, status: &str) -> Result<(), DeviceError> {
+        let body = serde_json::to_vec(&json!({ "status": status }))
+            .map_err(|error| DeviceError::Api(error.to_string()))?;
+        self.signed_post(&format!("/tasks/backlog/{item_id}/transition"), body)
+            .await
+            .map(|_| ())
+    }
+
     /// GET with a device proof. Mints a fresh access token from the refresh token
     /// when the in-memory one is missing or expired.
     pub async fn signed_get(&self, path: &str) -> Result<serde_json::Value, DeviceError> {
