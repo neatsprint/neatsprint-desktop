@@ -632,40 +632,40 @@ export default function App() {
     <main className="shell">
       <div className={`sticky-head${timer?.state === "paused" ? " paused" : ""}`}>
         <div className={`top-timer${timer?.state === "paused" ? " paused" : ""}`}>
-        <div className="top-clock" aria-live="off">
-          <span className="top-clock-time">{clock(timer?.elapsedSeconds ?? 0)}</span>
-          <span className="top-clock-state">
-            {timer === null
-              ? "Reading timer…"
-              : timer.state === "running"
-                ? `Running · idle ${timer.idleSeconds}s`
-                : timer.state === "paused"
-                  ? "Paused · not recording"
-                  : "Idle"}
-          </span>
-        </div>
-        <div className="top-actions">
-          {timer?.state === "running" ? (
-            <button type="button" onClick={() => void timerAction("pause")} disabled={busy}>
-              Pause
-            </button>
-          ) : null}
-          {timer?.state === "paused" ? (
-            <button
-              type="button"
-              className="primary"
-              onClick={() => void timerAction("resume")}
-              disabled={busy}
-            >
-              Resume
-            </button>
-          ) : null}
-          {timer && timer.state !== "idle" ? (
-            <button type="button" onClick={() => void timerAction("stop")} disabled={busy}>
-              Stop and queue
-            </button>
-          ) : null}
-        </div>
+          <div className="top-clock" aria-live="off">
+            <span className="top-clock-time">{clock(timer?.elapsedSeconds ?? 0)}</span>
+            <span className="top-clock-state">
+              {timer === null
+                ? "Reading timer…"
+                : timer.state === "running"
+                  ? `Running · idle ${timer.idleSeconds}s`
+                  : timer.state === "paused"
+                    ? "Paused · not recording"
+                    : "Idle"}
+            </span>
+          </div>
+          <div className="top-actions">
+            {timer?.state === "running" ? (
+              <button type="button" onClick={() => void timerAction("pause")} disabled={busy}>
+                Pause
+              </button>
+            ) : null}
+            {timer?.state === "paused" ? (
+              <button
+                type="button"
+                className="primary"
+                onClick={() => void timerAction("resume")}
+                disabled={busy}
+              >
+                Resume
+              </button>
+            ) : null}
+            {timer && timer.state !== "idle" ? (
+              <button type="button" onClick={() => void timerAction("stop")} disabled={busy}>
+                Stop and queue
+              </button>
+            ) : null}
+          </div>
         </div>
 
         <nav className="tabs" role="tablist" aria-label="Sections">
@@ -685,548 +685,553 @@ export default function App() {
       </div>
 
       <div className="content">
-      {error ? <p className="alert error">{error}</p> : null}
-      {notice ? <p className="alert ok">{notice}</p> : null}
-      {deviceState === "suspended" ? (
-        <p className="alert error">
-          This device is suspended by your administrator. Tracking and capture are paused.
-        </p>
-      ) : null}
-      {deviceState === "revoked" ? (
-        <p className="alert error">
-          This device was revoked or wiped. Local tracking data and keys have been removed.
-        </p>
-      ) : null}
-
-      <section className="card" aria-labelledby="account-heading" hidden={tab !== "account"}>
-        <h2 id="account-heading">This device</h2>
-        {signedIn ? (
-          <>
-            <dl className="facts">
-              <div>
-                <dt>Device ID</dt>
-                <dd className="mono">{device?.deviceId || "Not registered"}</dd>
-              </div>
-              {device?.email ? (
-                <div>
-                  <dt>Account</dt>
-                  <dd>{device.email}</dd>
-                </div>
-              ) : null}
-              <div>
-                <dt>Status</dt>
-                <dd>Signed in · requests are signed</dd>
-              </div>
-            </dl>
-            <div className="row">
-              <button type="button" onClick={() => void probe()} disabled={busy}>
-                Test signed request
-              </button>
-              <button type="button" onClick={() => void signOut()} disabled={busy}>
-                Sign out
-              </button>
-            </div>
-          </>
-        ) : link ? (
-          <div className="stack">
-            <p className="muted">Open the browser and approve this code:</p>
-            <p className="mono link-code">{link.userCode}</p>
-            <dl className="facts">
-              <div>
-                <dt>Key fingerprint</dt>
-                <dd className="mono">{link.publicKeyFingerprint}</dd>
-              </div>
-              <div>
-                <dt>Expires</dt>
-                <dd>{Math.max(1, Math.round(link.expiresIn / 60))} minutes</dd>
-              </div>
-            </dl>
-            <div className="row">
-              <button
-                type="button"
-                onClick={() =>
-                  void invoke("device_link_open", { url: link.verificationUrl }).catch((reason) =>
-                    setError(String(reason)),
-                  )
-                }
-              >
-                Open browser again
-              </button>
-              <button type="button" onClick={() => void copyLink()}>
-                {copied ? "Link copied" : "Copy link"}
-              </button>
-              <button type="button" onClick={() => void cancelLink()}>
-                Cancel
-              </button>
-            </div>
-            <p className="muted">
-              Only approve the code if it matches this app. NeatSprint never calls or emails you to
-              approve a device.
-            </p>
-            {linking ? <p className="muted">Waiting for approval…</p> : null}
-          </div>
-        ) : (
-          <div className="stack">
-            <p className="muted">
-              Sign in with Google or another browser session, or use your email and password.
-            </p>
-            <button
-              type="button"
-              className="primary"
-              onClick={() => void startBrowserSignIn()}
-              disabled={busy}
-            >
-              {busy ? "Opening…" : "Sign in with your browser"}
-            </button>
-            <p className="muted">or email</p>
-            <form onSubmit={(event) => void connect(event)} className="stack">
-              <label>
-                <span>Email</span>
-                <input
-                  type="email"
-                  value={email}
-                  autoComplete="username"
-                  onChange={(event) => setEmail(event.target.value)}
-                  required
-                />
-              </label>
-              <label>
-                <span>Password</span>
-                <input
-                  type="password"
-                  value={password}
-                  autoComplete="current-password"
-                  onChange={(event) => setPassword(event.target.value)}
-                  required
-                />
-              </label>
-              <button type="submit" className="primary" disabled={busy}>
-                {busy ? "Connecting…" : "Connect this device"}
-              </button>
-            </form>
-          </div>
-        )}
-      </section>
-
-      <section className="card" aria-labelledby="status-heading" hidden={tab !== "about"}>
-        <h2 id="status-heading">Agent status</h2>
-        {status ? (
-          <dl className="facts">
-            <div>
-              <dt>Version</dt>
-              <dd>{status.version}</dd>
-            </div>
-            <div>
-              <dt>API</dt>
-              <dd className="mono">{status.apiBase}</dd>
-            </div>
-            <div>
-              <dt>Timer</dt>
-              <dd className="capitalize">{timer?.state ?? status.timerState}</dd>
-            </div>
-          </dl>
-        ) : (
-          <p className="muted">Reading status…</p>
-        )}
-      </section>
-
-      <section className="card" aria-labelledby="tasks-heading" hidden={tab !== "track"}>
-        <div className="card-head">
-          <h2 id="tasks-heading">My tasks</h2>
-          <button type="button" onClick={() => void refreshTasks()} disabled={busy}>
-            {busy ? "Syncing…" : "Refresh"}
-          </button>
-        </div>
-        {tasks.length > 0 ? (
-          <>
-            <ul className="task-list">
-              {(showAllTasks ? tasks : tasks.slice(0, 3)).map((task) => (
-              <li key={task.id}>
-                <button
-                  type="button"
-                  onClick={() => setSelectedId(task.id)}
-                  aria-pressed={task.id === selectedId}
-                  className={`task-row${task.id === selectedId ? " active" : ""}`}
-                >
-                  <span className="mono task-key">{task.key}</span>
-                  <span className="task-title">{task.title}</span>
-                  <span className={`task-status status-${task.status.toLowerCase()}`}>
-                    {statusLabel(task.status)}
-                  </span>
-                </button>
-              </li>
-            ))}
-            </ul>
-            {tasks.length > 3 ? (
-              <button
-                type="button"
-                className="more-link"
-                onClick={() => setShowAllTasks((value) => !value)}
-              >
-                {showAllTasks ? "Show less" : `More (${tasks.length - 3})`}
-              </button>
-            ) : null}
-          </>
-        ) : (
-          <p className="muted">
-            {signedIn
-              ? "Refresh to pull your assigned tasks."
-              : "Connect this device to sync tasks."}
+        {error ? <p className="alert error">{error}</p> : null}
+        {notice ? <p className="alert ok">{notice}</p> : null}
+        {deviceState === "suspended" ? (
+          <p className="alert error">
+            This device is suspended by your administrator. Tracking and capture are paused.
           </p>
-        )}
-      </section>
+        ) : null}
+        {deviceState === "revoked" ? (
+          <p className="alert error">
+            This device was revoked or wiped. Local tracking data and keys have been removed.
+          </p>
+        ) : null}
 
-      <section className="card" aria-labelledby="timer-heading" hidden={tab !== "track"}>
-        <h2 id="timer-heading">Timer</h2>
-        {timer ? (
-          <>
-            <p className="muted">
-              {selected ? `${selected.key} · ${selected.title}` : "No task selected"}
-            </p>
-            <p className="timer-clock">{clock(timer.elapsedSeconds)}</p>
-            <p className="muted">
-              {timer.state === "running"
-                ? `Running · idle ${timer.idleSeconds}s`
-                : timer.state === "paused"
-                  ? "Paused — resume or stop to save the entry"
-                  : "Stopped"}
-            </p>
-            <div className="row">
-              {timer.state === "idle" ? (
+        <section className="card" aria-labelledby="account-heading" hidden={tab !== "account"}>
+          <h2 id="account-heading">This device</h2>
+          {signedIn ? (
+            <>
+              <dl className="facts">
+                <div>
+                  <dt>Device ID</dt>
+                  <dd className="mono">{device?.deviceId || "Not registered"}</dd>
+                </div>
+                {device?.email ? (
+                  <div>
+                    <dt>Account</dt>
+                    <dd>{device.email}</dd>
+                  </div>
+                ) : null}
+                <div>
+                  <dt>Status</dt>
+                  <dd>Signed in · requests are signed</dd>
+                </div>
+              </dl>
+              <div className="row">
+                <button type="button" onClick={() => void probe()} disabled={busy}>
+                  Test signed request
+                </button>
+                <button type="button" onClick={() => void signOut()} disabled={busy}>
+                  Sign out
+                </button>
+              </div>
+            </>
+          ) : link ? (
+            <div className="stack">
+              <p className="muted">Open the browser and approve this code:</p>
+              <p className="mono link-code">{link.userCode}</p>
+              <dl className="facts">
+                <div>
+                  <dt>Key fingerprint</dt>
+                  <dd className="mono">{link.publicKeyFingerprint}</dd>
+                </div>
+                <div>
+                  <dt>Expires</dt>
+                  <dd>{Math.max(1, Math.round(link.expiresIn / 60))} minutes</dd>
+                </div>
+              </dl>
+              <div className="row">
                 <button
                   type="button"
-                  className="primary"
-                  onClick={() => void timerAction("start")}
+                  onClick={() =>
+                    void invoke("device_link_open", { url: link.verificationUrl }).catch((reason) =>
+                      setError(String(reason)),
+                    )
+                  }
+                >
+                  Open browser again
+                </button>
+                <button type="button" onClick={() => void copyLink()}>
+                  {copied ? "Link copied" : "Copy link"}
+                </button>
+                <button type="button" onClick={() => void cancelLink()}>
+                  Cancel
+                </button>
+              </div>
+              <p className="muted">
+                Only approve the code if it matches this app. NeatSprint never calls or emails you
+                to approve a device.
+              </p>
+              {linking ? <p className="muted">Waiting for approval…</p> : null}
+            </div>
+          ) : (
+            <div className="stack">
+              <p className="muted">
+                Sign in with Google or another browser session, or use your email and password.
+              </p>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => void startBrowserSignIn()}
+                disabled={busy}
+              >
+                {busy ? "Opening…" : "Sign in with your browser"}
+              </button>
+              <p className="muted">or email</p>
+              <form onSubmit={(event) => void connect(event)} className="stack">
+                <label>
+                  <span>Email</span>
+                  <input
+                    type="email"
+                    value={email}
+                    autoComplete="username"
+                    onChange={(event) => setEmail(event.target.value)}
+                    required
+                  />
+                </label>
+                <label>
+                  <span>Password</span>
+                  <input
+                    type="password"
+                    value={password}
+                    autoComplete="current-password"
+                    onChange={(event) => setPassword(event.target.value)}
+                    required
+                  />
+                </label>
+                <button type="submit" className="primary" disabled={busy}>
+                  {busy ? "Connecting…" : "Connect this device"}
+                </button>
+              </form>
+            </div>
+          )}
+        </section>
+
+        <section className="card" aria-labelledby="status-heading" hidden={tab !== "about"}>
+          <h2 id="status-heading">Agent status</h2>
+          {status ? (
+            <dl className="facts">
+              <div>
+                <dt>Version</dt>
+                <dd>{status.version}</dd>
+              </div>
+              <div>
+                <dt>API</dt>
+                <dd className="mono">{status.apiBase}</dd>
+              </div>
+              <div>
+                <dt>Timer</dt>
+                <dd className="capitalize">{timer?.state ?? status.timerState}</dd>
+              </div>
+            </dl>
+          ) : (
+            <p className="muted">Reading status…</p>
+          )}
+        </section>
+
+        <section className="card" aria-labelledby="tasks-heading" hidden={tab !== "track"}>
+          <div className="card-head">
+            <h2 id="tasks-heading">My tasks</h2>
+            <button type="button" onClick={() => void refreshTasks()} disabled={busy}>
+              {busy ? "Syncing…" : "Refresh"}
+            </button>
+          </div>
+          {tasks.length > 0 ? (
+            <>
+              <ul className="task-list">
+                {(showAllTasks ? tasks : tasks.slice(0, 3)).map((task) => (
+                  <li key={task.id}>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedId(task.id)}
+                      aria-pressed={task.id === selectedId}
+                      className={`task-row${task.id === selectedId ? " active" : ""}`}
+                    >
+                      <span className="mono task-key">{task.key}</span>
+                      <span className="task-title">{task.title}</span>
+                      <span className={`task-status status-${task.status.toLowerCase()}`}>
+                        {statusLabel(task.status)}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              {tasks.length > 3 ? (
+                <button
+                  type="button"
+                  className="more-link"
+                  onClick={() => setShowAllTasks((value) => !value)}
+                >
+                  {showAllTasks ? "Show less" : `More (${tasks.length - 3})`}
+                </button>
+              ) : null}
+            </>
+          ) : (
+            <p className="muted">
+              {signedIn
+                ? "Refresh to pull your assigned tasks."
+                : "Connect this device to sync tasks."}
+            </p>
+          )}
+        </section>
+
+        <section className="card" aria-labelledby="timer-heading" hidden={tab !== "track"}>
+          <h2 id="timer-heading">Timer</h2>
+          {timer ? (
+            <>
+              <p className="muted">
+                {selected ? `${selected.key} · ${selected.title}` : "No task selected"}
+              </p>
+              <p className="timer-clock">{clock(timer.elapsedSeconds)}</p>
+              <p className="muted">
+                {timer.state === "running"
+                  ? `Running · idle ${timer.idleSeconds}s`
+                  : timer.state === "paused"
+                    ? "Paused — resume or stop to save the entry"
+                    : "Stopped"}
+              </p>
+              <div className="row">
+                {timer.state === "idle" ? (
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() => void timerAction("start")}
+                    disabled={busy || deviceState !== "active"}
+                  >
+                    Start timer
+                  </button>
+                ) : null}
+                {timer.state === "running" ? (
+                  <button type="button" onClick={() => void timerAction("pause")} disabled={busy}>
+                    Pause
+                  </button>
+                ) : null}
+                {timer.state === "paused" ? (
+                  <button type="button" onClick={() => void timerAction("resume")} disabled={busy}>
+                    Resume
+                  </button>
+                ) : null}
+                {timer.state !== "idle" ? (
+                  <button type="button" onClick={() => void timerAction("stop")} disabled={busy}>
+                    Stop and queue
+                  </button>
+                ) : null}
+              </div>
+              {timer.queuedWorklogs > 0 ? (
+                <p className="muted">
+                  {timer.queuedWorklogs} entr{timer.queuedWorklogs === 1 ? "y" : "ies"} waiting to
+                  sync
+                </p>
+              ) : null}
+            </>
+          ) : (
+            <p className="muted">Reading timer…</p>
+          )}
+        </section>
+
+        <section className="card" aria-labelledby="capture-heading" hidden={tab !== "capture"}>
+          <div className="card-head">
+            <h2 id="capture-heading">Screenshots</h2>
+            <button type="button" onClick={() => void toggleCapture()} disabled={busy}>
+              {capture?.enabled ? "Pause capture" : "Resume capture"}
+            </button>
+          </div>
+          {capture ? (
+            <>
+              <dl className="facts">
+                <div>
+                  <dt>Interval</dt>
+                  <dd>
+                    {Math.round(capture.minSeconds / 60)}–{Math.round(capture.maxSeconds / 60)} min,
+                    randomised
+                  </dd>
+                </div>
+                <div>
+                  <dt>Monitors</dt>
+                  <dd>{capture.monitored}</dd>
+                </div>
+                <div>
+                  <dt>Last capture</dt>
+                  <dd>
+                    {capture.lastCaptureAt
+                      ? new Date(capture.lastCaptureAt).toLocaleTimeString()
+                      : "None yet"}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Pending</dt>
+                  <dd>{capture.pending}</dd>
+                </div>
+              </dl>
+              <div className="row">
+                <button
+                  type="button"
+                  onClick={() => void captureNow()}
                   disabled={busy || deviceState !== "active"}
                 >
-                  Start timer
+                  Capture now
                 </button>
-              ) : null}
-              {timer.state === "running" ? (
-                <button type="button" onClick={() => void timerAction("pause")} disabled={busy}>
-                  Pause
+                <button type="button" onClick={() => void captureCleanup()} disabled={busy}>
+                  Clean up
                 </button>
-              ) : null}
-              {timer.state === "paused" ? (
-                <button type="button" onClick={() => void timerAction("resume")} disabled={busy}>
-                  Resume
-                </button>
-              ) : null}
-              {timer.state !== "idle" ? (
-                <button type="button" onClick={() => void timerAction("stop")} disabled={busy}>
-                  Stop and queue
-                </button>
-              ) : null}
-            </div>
-            {timer.queuedWorklogs > 0 ? (
+              </div>
               <p className="muted">
-                {timer.queuedWorklogs} entr{timer.queuedWorklogs === 1 ? "y" : "ies"} waiting to
-                sync
+                Only while the timer runs, with a visible indicator. Frames are encrypted before
+                they reach disk.
               </p>
-            ) : null}
-          </>
-        ) : (
-          <p className="muted">Reading timer…</p>
-        )}
-      </section>
+            </>
+          ) : (
+            <p className="muted">Reading capture status…</p>
+          )}
+        </section>
 
-      <section className="card" aria-labelledby="capture-heading" hidden={tab !== "capture"}>
-        <div className="card-head">
-          <h2 id="capture-heading">Screenshots</h2>
-          <button type="button" onClick={() => void toggleCapture()} disabled={busy}>
-            {capture?.enabled ? "Pause capture" : "Resume capture"}
-          </button>
-        </div>
-        {capture ? (
-          <>
-            <dl className="facts">
-              <div>
-                <dt>Interval</dt>
-                <dd>
-                  {Math.round(capture.minSeconds / 60)}–{Math.round(capture.maxSeconds / 60)} min,
-                  randomised
-                </dd>
-              </div>
-              <div>
-                <dt>Monitors</dt>
-                <dd>{capture.monitored}</dd>
-              </div>
-              <div>
-                <dt>Last capture</dt>
-                <dd>
-                  {capture.lastCaptureAt
-                    ? new Date(capture.lastCaptureAt).toLocaleTimeString()
-                    : "None yet"}
-                </dd>
-              </div>
-              <div>
-                <dt>Pending</dt>
-                <dd>{capture.pending}</dd>
-              </div>
-            </dl>
-            <div className="row">
-              <button
-                type="button"
-                onClick={() => void captureNow()}
-                disabled={busy || deviceState !== "active"}
-              >
-                Capture now
-              </button>
-              <button type="button" onClick={() => void captureCleanup()} disabled={busy}>
-                Clean up
-              </button>
+        <section className="card" aria-labelledby="review-heading" hidden={tab !== "capture"}>
+          <div className="card-head">
+            <h2 id="review-heading">Review pending screenshots</h2>
+            <button type="button" onClick={() => void syncPolicy()} disabled={busy}>
+              Sync window
+            </button>
+          </div>
+          {captures.length > 0 ? (
+            <div className="capture-grid">
+              {captures.map((item) => (
+                <div key={item.id} className="capture-card">
+                  {previews[item.id] ? (
+                    <img src={previews[item.id]} alt="Screenshot preview" />
+                  ) : null}
+                  <p className="muted">
+                    {countdown(item.remainingSeconds)} · {fileSize(item.bytes)}
+                  </p>
+                  <div className="row">
+                    <button
+                      type="button"
+                      onClick={() => void previewCapture(item.id)}
+                      disabled={busy}
+                    >
+                      {previews[item.id] ? "Hide" : "Preview"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void deleteCapture(item.id)}
+                      disabled={busy}
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
+              ))}
             </div>
-            <p className="muted">
-              Only while the timer runs, with a visible indicator. Frames are encrypted before they
-              reach disk.
-            </p>
-          </>
-        ) : (
-          <p className="muted">Reading capture status…</p>
-        )}
-      </section>
+          ) : (
+            <p className="muted">No pending screenshots.</p>
+          )}
+          <p className="muted">
+            Previews are decrypted in memory; deleting destroys the encrypted file immediately.
+          </p>
+        </section>
 
-      <section className="card" aria-labelledby="review-heading" hidden={tab !== "capture"}>
-        <div className="card-head">
-          <h2 id="review-heading">Review pending screenshots</h2>
-          <button type="button" onClick={() => void syncPolicy()} disabled={busy}>
-            Sync window
-          </button>
-        </div>
-        {captures.length > 0 ? (
-          <div className="capture-grid">
-            {captures.map((item) => (
-              <div key={item.id} className="capture-card">
-                {previews[item.id] ? (
-                  <img src={previews[item.id]} alt="Screenshot preview" />
-                ) : null}
+        <section className="card" aria-labelledby="sync-heading" hidden={tab !== "sync"}>
+          <div className="card-head">
+            <h2 id="sync-heading">Sync</h2>
+            <button type="button" onClick={() => void syncNow()} disabled={busy}>
+              {busy ? "Syncing…" : "Sync now"}
+            </button>
+          </div>
+          {sync ? (
+            <>
+              <dl className="facts">
+                <div>
+                  <dt>Queued</dt>
+                  <dd>
+                    {sync.pendingWorklogs} worklogs · {sync.pendingScreenshots} screenshots
+                  </dd>
+                </div>
+                <div>
+                  <dt>Cached tasks</dt>
+                  <dd>{sync.tasks}</dd>
+                </div>
+                <div>
+                  <dt>Last push</dt>
+                  <dd>
+                    {sync.lastPushAt ? new Date(sync.lastPushAt).toLocaleTimeString() : "Never"}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Last task pull</dt>
+                  <dd>
+                    {sync.lastPullAt ? new Date(sync.lastPullAt).toLocaleTimeString() : "Never"}
+                  </dd>
+                </div>
+              </dl>
+              {sync.lastError ? <p className="alert error">{sync.lastError}</p> : null}
+            </>
+          ) : (
+            <p className="muted">Reading sync status…</p>
+          )}
+          <p className="muted">
+            Worklogs retry with backoff (30 s, 2 min, 10 min, then hourly); duplicates are removed
+            once the server confirms them.
+          </p>
+        </section>
+
+        <section className="card" aria-labelledby="transparency-heading" hidden={tab !== "sync"}>
+          <div className="card-head">
+            <h2 id="transparency-heading">Transparency log</h2>
+            <button type="button" onClick={() => void refreshTransparency()} disabled={busy}>
+              Refresh
+            </button>
+          </div>
+          <p className="mono muted">{logPath ?? "…"}</p>
+          {transparency.length > 0 ? (
+            <pre className="log-tail">{transparency.join("\n")}</pre>
+          ) : (
+            <p className="muted">No events recorded yet.</p>
+          )}
+          <p className="muted">
+            Every request sent to the server, and every capture created or deleted, is written here
+            in plain text. No tokens, bodies or image data are recorded.
+          </p>
+        </section>
+
+        <section className="card" aria-labelledby="diagnostics-heading" hidden={tab !== "about"}>
+          <div className="card-head">
+            <h2 id="diagnostics-heading">Diagnostics</h2>
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard?.writeText(diagnostics).catch(() => null);
+              }}
+            >
+              Copy
+            </button>
+          </div>
+          <pre className="log-tail">{diagnostics || "Collecting diagnostics…"}</pre>
+          <p className="muted">
+            Share this snapshot with support. The device id is masked and no tokens or screenshot
+            data are included.
+          </p>
+        </section>
+
+        <section className="card" aria-labelledby="crash-heading" hidden={tab !== "about"}>
+          <h2 id="crash-heading">Crash reporting</h2>
+          {telemetry ? (
+            <>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={telemetry.optIn}
+                  onChange={(event) => void toggleCrash(event.target.checked)}
+                />
+                <span>Send crash reports to my team (opt-in)</span>
+              </label>
+              <div className="stack">
+                <label>
+                  <span>Sentry-compatible DSN (optional)</span>
+                  <input
+                    value={dsnInput}
+                    onChange={(event) => setDsnInput(event.target.value)}
+                    placeholder="https://key@host/project"
+                  />
+                </label>
+                <div className="row">
+                  <button type="button" onClick={() => void saveDsn()} disabled={busy}>
+                    Save DSN
+                  </button>
+                  <button type="button" onClick={() => void sendTestReport()} disabled={busy}>
+                    Send test report
+                  </button>
+                </div>
+              </div>
+              <p className="muted">
+                Emails, usernames and tokens are scrubbed before a report leaves this device. Local
+                log: <span className="mono">{telemetry.crashLog}</span>
+              </p>
+              {telemetry.lastCrashAt ? (
                 <p className="muted">
-                  {countdown(item.remainingSeconds)} · {fileSize(item.bytes)}
+                  Last report: {new Date(telemetry.lastCrashAt).toLocaleString()}
                 </p>
+              ) : null}
+            </>
+          ) : (
+            <p className="muted">Reading telemetry settings…</p>
+          )}
+        </section>
+
+        <section className="card" aria-labelledby="update-heading" hidden={tab !== "about"}>
+          <div className="card-head">
+            <h2 id="update-heading">Updates</h2>
+            <button type="button" onClick={() => void checkUpdates()} disabled={busy}>
+              Check
+            </button>
+          </div>
+          <p className="muted">
+            Current version {status?.version ?? "…"}. Updates are signed and verified before
+            install.
+          </p>
+          {updateInfo ? (
+            <>
+              <p className="muted">
+                {updateInfo.available
+                  ? `Latest signed release: ${updateInfo.latest}`
+                  : (updateInfo.reason ?? "No update available.")}
+              </p>
+              {updateInfo.available ? (
                 <div className="row">
                   <button
                     type="button"
-                    onClick={() => void previewCapture(item.id)}
+                    className="primary"
+                    onClick={() => void installUpdate()}
                     disabled={busy}
                   >
-                    {previews[item.id] ? "Hide" : "Preview"}
-                  </button>
-                  <button type="button" onClick={() => void deleteCapture(item.id)} disabled={busy}>
-                    Delete
+                    Install and restart
                   </button>
                 </div>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p className="muted">No pending screenshots.</p>
-        )}
-        <p className="muted">
-          Previews are decrypted in memory; deleting destroys the encrypted file immediately.
-        </p>
-      </section>
+              ) : null}
+            </>
+          ) : null}
+        </section>
 
-      <section className="card" aria-labelledby="sync-heading" hidden={tab !== "sync"}>
-        <div className="card-head">
-          <h2 id="sync-heading">Sync</h2>
-          <button type="button" onClick={() => void syncNow()} disabled={busy}>
-            {busy ? "Syncing…" : "Sync now"}
-          </button>
-        </div>
-        {sync ? (
-          <>
-            <dl className="facts">
-              <div>
-                <dt>Queued</dt>
-                <dd>
-                  {sync.pendingWorklogs} worklogs · {sync.pendingScreenshots} screenshots
-                </dd>
-              </div>
-              <div>
-                <dt>Cached tasks</dt>
-                <dd>{sync.tasks}</dd>
-              </div>
-              <div>
-                <dt>Last push</dt>
-                <dd>
-                  {sync.lastPushAt ? new Date(sync.lastPushAt).toLocaleTimeString() : "Never"}
-                </dd>
-              </div>
-              <div>
-                <dt>Last task pull</dt>
-                <dd>
-                  {sync.lastPullAt ? new Date(sync.lastPullAt).toLocaleTimeString() : "Never"}
-                </dd>
-              </div>
-            </dl>
-            {sync.lastError ? <p className="alert error">{sync.lastError}</p> : null}
-          </>
-        ) : (
-          <p className="muted">Reading sync status…</p>
-        )}
-        <p className="muted">
-          Worklogs retry with backoff (30 s, 2 min, 10 min, then hourly); duplicates are removed
-          once the server confirms them.
-        </p>
-      </section>
+        <section className="card" aria-labelledby="db-heading" hidden={tab !== "about"}>
+          <h2 id="db-heading">Local database</h2>
+          {store ? (
+            <>
+              <dl className="facts">
+                <div>
+                  <dt>Path</dt>
+                  <dd className="mono">{store.path}</dd>
+                </div>
+                <div>
+                  <dt>Schema</dt>
+                  <dd>v{store.schemaVersion}</dd>
+                </div>
+                <div>
+                  <dt>Queued</dt>
+                  <dd>
+                    {store.pendingWorklogs} worklogs · {store.pendingScreenshots} screenshots
+                  </dd>
+                </div>
+                <div>
+                  <dt>Cached tasks</dt>
+                  <dd>{store.tasks}</dd>
+                </div>
+                <div>
+                  <dt>At rest</dt>
+                  <dd>{store.encrypted ? "Encrypted (SQLCipher)" : "NOT encrypted"}</dd>
+                </div>
+              </dl>
+            </>
+          ) : (
+            <p className="muted">Opening the encrypted store…</p>
+          )}
+        </section>
 
-      <section className="card" aria-labelledby="transparency-heading" hidden={tab !== "sync"}>
-        <div className="card-head">
-          <h2 id="transparency-heading">Transparency log</h2>
-          <button type="button" onClick={() => void refreshTransparency()} disabled={busy}>
-            Refresh
-          </button>
-        </div>
-        <p className="mono muted">{logPath ?? "…"}</p>
-        {transparency.length > 0 ? (
-          <pre className="log-tail">{transparency.join("\n")}</pre>
-        ) : (
-          <p className="muted">No events recorded yet.</p>
-        )}
-        <p className="muted">
-          Every request sent to the server, and every capture created or deleted, is written here in
-          plain text. No tokens, bodies or image data are recorded.
-        </p>
-      </section>
-
-      <section className="card" aria-labelledby="diagnostics-heading" hidden={tab !== "about"}>
-        <div className="card-head">
-          <h2 id="diagnostics-heading">Diagnostics</h2>
-          <button
-            type="button"
-            onClick={() => {
-              void navigator.clipboard?.writeText(diagnostics).catch(() => null);
-            }}
-          >
-            Copy
-          </button>
-        </div>
-        <pre className="log-tail">{diagnostics || "Collecting diagnostics…"}</pre>
-        <p className="muted">
-          Share this snapshot with support. The device id is masked and no tokens or screenshot data
-          are included.
-        </p>
-      </section>
-
-      <section className="card" aria-labelledby="crash-heading" hidden={tab !== "about"}>
-        <h2 id="crash-heading">Crash reporting</h2>
-        {telemetry ? (
-          <>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={telemetry.optIn}
-                onChange={(event) => void toggleCrash(event.target.checked)}
-              />
-              <span>Send crash reports to my team (opt-in)</span>
-            </label>
-            <div className="stack">
-              <label>
-                <span>Sentry-compatible DSN (optional)</span>
-                <input
-                  value={dsnInput}
-                  onChange={(event) => setDsnInput(event.target.value)}
-                  placeholder="https://key@host/project"
-                />
-              </label>
-              <div className="row">
-                <button type="button" onClick={() => void saveDsn()} disabled={busy}>
-                  Save DSN
-                </button>
-                <button type="button" onClick={() => void sendTestReport()} disabled={busy}>
-                  Send test report
-                </button>
-              </div>
-            </div>
-            <p className="muted">
-              Emails, usernames and tokens are scrubbed before a report leaves this device. Local
-              log: <span className="mono">{telemetry.crashLog}</span>
-            </p>
-            {telemetry.lastCrashAt ? (
-              <p className="muted">
-                Last report: {new Date(telemetry.lastCrashAt).toLocaleString()}
-              </p>
-            ) : null}
-          </>
-        ) : (
-          <p className="muted">Reading telemetry settings…</p>
-        )}
-      </section>
-
-      <section className="card" aria-labelledby="update-heading" hidden={tab !== "about"}>
-        <div className="card-head">
-          <h2 id="update-heading">Updates</h2>
-          <button type="button" onClick={() => void checkUpdates()} disabled={busy}>
-            Check
-          </button>
-        </div>
-        <p className="muted">
-          Current version {status?.version ?? "…"}. Updates are signed and verified before install.
-        </p>
-        {updateInfo ? (
-          <>
-            <p className="muted">
-              {updateInfo.available
-                ? `Latest signed release: ${updateInfo.latest}`
-                : (updateInfo.reason ?? "No update available.")}
-            </p>
-            {updateInfo.available ? (
-              <div className="row">
-                <button
-                  type="button"
-                  className="primary"
-                  onClick={() => void installUpdate()}
-                  disabled={busy}
-                >
-                  Install and restart
-                </button>
-              </div>
-            ) : null}
-          </>
-        ) : null}
-      </section>
-
-      <section className="card" aria-labelledby="db-heading" hidden={tab !== "about"}>
-        <h2 id="db-heading">Local database</h2>
-        {store ? (
-          <>
-            <dl className="facts">
-              <div>
-                <dt>Path</dt>
-                <dd className="mono">{store.path}</dd>
-              </div>
-              <div>
-                <dt>Schema</dt>
-                <dd>v{store.schemaVersion}</dd>
-              </div>
-              <div>
-                <dt>Queued</dt>
-                <dd>
-                  {store.pendingWorklogs} worklogs · {store.pendingScreenshots} screenshots
-                </dd>
-              </div>
-              <div>
-                <dt>Cached tasks</dt>
-                <dd>{store.tasks}</dd>
-              </div>
-              <div>
-                <dt>At rest</dt>
-                <dd>{store.encrypted ? "Encrypted (SQLCipher)" : "NOT encrypted"}</dd>
-              </div>
-            </dl>
-          </>
-        ) : (
-          <p className="muted">Opening the encrypted store…</p>
-        )}
-      </section>
-
-      <section className="card" hidden={tab !== "about"}>
-        <h2>Privacy</h2>
-        <p className="muted">
-          Screenshots only run while a timer is on, always with a visible indicator. You can review
-          and delete each one before your team ever sees it.
-        </p>
-      </section>
+        <section className="card" hidden={tab !== "about"}>
+          <h2>Privacy</h2>
+          <p className="muted">
+            Screenshots only run while a timer is on, always with a visible indicator. You can
+            review and delete each one before your team ever sees it.
+          </p>
+        </section>
       </div>
 
       <footer className="status-bar">
