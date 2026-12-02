@@ -14,9 +14,9 @@
       {
         "title": "NeatSprint Agent",
         "width": 440,
-        "height": 620,
+        "height": 720,
         "minWidth": 380,
-        "minHeight": 520,
+        "minHeight": 600,
         "resizable": true,
         "visible": true
       }
