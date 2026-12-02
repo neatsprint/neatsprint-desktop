@@ -2,8 +2,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import appIcon from "./assets/app-icon.png";
-
 type AgentStatus = {
   version: string;
   apiBase: string;
@@ -612,13 +610,52 @@ export default function App() {
 
   return (
     <main className="shell">
-      <header className="brand">
-        <img src={appIcon} alt="" className="mark-image" />
-        <div>
-          <h1>NeatSprint Agent</h1>
-          <p>Time tracking that respects your privacy.</p>
+      <div className={`top-timer${timer?.state === "paused" ? " paused" : ""}`}>
+        <div className="top-clock" aria-live="off">
+          <span className="top-clock-time">{clock(timer?.elapsedSeconds ?? 0)}</span>
+          <span className="top-clock-state">
+            {timer === null
+              ? "Reading timer…"
+              : timer.state === "running"
+                ? `Running · idle ${timer.idleSeconds}s`
+                : timer.state === "paused"
+                  ? "Paused"
+                  : "Idle"}
+          </span>
         </div>
-      </header>
+        <div className="top-actions">
+          {timer?.state === "idle" ? (
+            <button
+              type="button"
+              className="primary"
+              onClick={() => void timerAction("start")}
+              disabled={busy}
+            >
+              Start
+            </button>
+          ) : null}
+          {timer?.state === "running" ? (
+            <button type="button" onClick={() => void timerAction("pause")} disabled={busy}>
+              Pause
+            </button>
+          ) : null}
+          {timer?.state === "paused" ? (
+            <button
+              type="button"
+              className="primary"
+              onClick={() => void timerAction("resume")}
+              disabled={busy}
+            >
+              Resume
+            </button>
+          ) : null}
+          {timer && timer.state !== "idle" ? (
+            <button type="button" onClick={() => void timerAction("stop")} disabled={busy}>
+              Stop and queue
+            </button>
+          ) : null}
+        </div>
+      </div>
 
       {timer?.state === "paused" ? (
         <div className="paused-banner" role="status" aria-live="polite">
