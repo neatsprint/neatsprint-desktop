@@ -14,6 +14,7 @@ pub mod device_link;
 pub mod diagnostics;
 mod idle;
 pub mod live;
+pub mod paused_indicator;
 pub mod remote;
 pub mod review;
 pub mod sync;
@@ -47,6 +48,7 @@ pub fn run() {
             sync::spawn_worker();
             tray::install(app.handle())?;
             tray::hide_on_close(app.handle());
+            paused_indicator::spawn(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

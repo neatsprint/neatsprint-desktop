@@ -620,6 +620,24 @@ export default function App() {
         </div>
       </header>
 
+      {timer?.state === "paused" ? (
+        <div className="paused-banner" role="status" aria-live="polite">
+          <span className="paused-dot" aria-hidden="true" />
+          <div className="paused-copy">
+            <strong>Timer paused</strong>
+            <span>Time is not being recorded. Resume when you start working again.</span>
+          </div>
+          <button
+            type="button"
+            className="primary"
+            onClick={() => void timerAction("resume")}
+            disabled={busy}
+          >
+            Resume
+          </button>
+        </div>
+      ) : null}
+
       {error ? <p className="alert error">{error}</p> : null}
       {notice ? <p className="alert ok">{notice}</p> : null}
       {deviceState === "suspended" ? (
