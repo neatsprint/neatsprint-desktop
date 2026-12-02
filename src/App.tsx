@@ -31,6 +31,16 @@ type DeviceLinkStatus = {
   email: string | null;
 };
 
+const TABS = [
+  { id: "account", label: "Account" },
+  { id: "track", label: "Track" },
+  { id: "capture", label: "Capture" },
+  { id: "sync", label: "Sync" },
+  { id: "about", label: "About" },
+] as const;
+
+type Tab = (typeof TABS)[number]["id"];
+
 type DbStatus = {
   path: string;
   schemaVersion: number;
@@ -156,6 +166,8 @@ export default function App() {
   const [linking, setLinking] = useState(false);
   const [copied, setCopied] = useState(false);
   const linkPollId = useRef(0);
+  const [tab, setTab] = useState<Tab>("account");
+  const [showAllTasks, setShowAllTasks] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [store, setStore] = useState<DbStatus | null>(null);
@@ -607,10 +619,19 @@ export default function App() {
 
   const signedIn = device?.signedIn ?? false;
   const selected = tasks.find((task) => task.id === selectedId) ?? null;
+  const deviceAlert =
+    deviceState === "suspended"
+      ? "This device is suspended by your administrator. Tracking and capture are paused."
+      : deviceState === "revoked"
+        ? "This device was revoked or wiped. Local tracking data and keys have been removed."
+        : null;
+  const statusMessage = error ?? deviceAlert ?? notice;
+  const statusIsError = Boolean(error ?? deviceAlert);
 
   return (
     <main className="shell">
-      <div className={`top-timer${timer?.state === "paused" ? " paused" : ""}`}>
+      <div className={`sticky-head${timer?.state === "paused" ? " paused" : ""}`}>
+        <div className={`top-timer${timer?.state === "paused" ? " paused" : ""}`}>
         <div className="top-clock" aria-live="off">
           <span className="top-clock-time">{clock(timer?.elapsedSeconds ?? 0)}</span>
           <span className="top-clock-state">
@@ -624,16 +645,6 @@ export default function App() {
           </span>
         </div>
         <div className="top-actions">
-          {timer?.state === "idle" ? (
-            <button
-              type="button"
-              className="primary"
-              onClick={() => void timerAction("start")}
-              disabled={busy}
-            >
-              Start
-            </button>
-          ) : null}
           {timer?.state === "running" ? (
             <button type="button" onClick={() => void timerAction("pause")} disabled={busy}>
               Pause
@@ -655,8 +666,25 @@ export default function App() {
             </button>
           ) : null}
         </div>
+        </div>
+
+        <nav className="tabs" role="tablist" aria-label="Sections">
+          {TABS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === item.id}
+              className={`tab${tab === item.id ? " active" : ""}`}
+              onClick={() => setTab(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
       </div>
 
+      <div className="content">
       {error ? <p className="alert error">{error}</p> : null}
       {notice ? <p className="alert ok">{notice}</p> : null}
       {deviceState === "suspended" ? (
@@ -670,7 +698,7 @@ export default function App() {
         </p>
       ) : null}
 
-      <section className="card" aria-labelledby="account-heading">
+      <section className="card" aria-labelledby="account-heading" hidden={tab !== "account"}>
         <h2 id="account-heading">This device</h2>
         {signedIn ? (
           <>
@@ -780,7 +808,7 @@ export default function App() {
         )}
       </section>
 
-      <section className="card" aria-labelledby="status-heading">
+      <section className="card" aria-labelledby="status-heading" hidden={tab !== "about"}>
         <h2 id="status-heading">Agent status</h2>
         {status ? (
           <dl className="facts">
@@ -802,7 +830,7 @@ export default function App() {
         )}
       </section>
 
-      <section className="card" aria-labelledby="tasks-heading">
+      <section className="card" aria-labelledby="tasks-heading" hidden={tab !== "track"}>
         <div className="card-head">
           <h2 id="tasks-heading">My tasks</h2>
           <button type="button" onClick={() => void refreshTasks()} disabled={busy}>
@@ -810,8 +838,9 @@ export default function App() {
           </button>
         </div>
         {tasks.length > 0 ? (
-          <ul className="task-list">
-            {tasks.map((task) => (
+          <>
+            <ul className="task-list">
+              {(showAllTasks ? tasks : tasks.slice(0, 3)).map((task) => (
               <li key={task.id}>
                 <button
                   type="button"
@@ -827,7 +856,17 @@ export default function App() {
                 </button>
               </li>
             ))}
-          </ul>
+            </ul>
+            {tasks.length > 3 ? (
+              <button
+                type="button"
+                className="more-link"
+                onClick={() => setShowAllTasks((value) => !value)}
+              >
+                {showAllTasks ? "Show less" : `More (${tasks.length - 3})`}
+              </button>
+            ) : null}
+          </>
         ) : (
           <p className="muted">
             {signedIn
@@ -837,7 +876,7 @@ export default function App() {
         )}
       </section>
 
-      <section className="card" aria-labelledby="timer-heading">
+      <section className="card" aria-labelledby="timer-heading" hidden={tab !== "track"}>
         <h2 id="timer-heading">Timer</h2>
         {timer ? (
           <>
@@ -891,7 +930,7 @@ export default function App() {
         )}
       </section>
 
-      <section className="card" aria-labelledby="capture-heading">
+      <section className="card" aria-labelledby="capture-heading" hidden={tab !== "capture"}>
         <div className="card-head">
           <h2 id="capture-heading">Screenshots</h2>
           <button type="button" onClick={() => void toggleCapture()} disabled={busy}>
@@ -947,7 +986,7 @@ export default function App() {
         )}
       </section>
 
-      <section className="card" aria-labelledby="review-heading">
+      <section className="card" aria-labelledby="review-heading" hidden={tab !== "capture"}>
         <div className="card-head">
           <h2 id="review-heading">Review pending screenshots</h2>
           <button type="button" onClick={() => void syncPolicy()} disabled={busy}>
@@ -987,7 +1026,7 @@ export default function App() {
         </p>
       </section>
 
-      <section className="card" aria-labelledby="sync-heading">
+      <section className="card" aria-labelledby="sync-heading" hidden={tab !== "sync"}>
         <div className="card-head">
           <h2 id="sync-heading">Sync</h2>
           <button type="button" onClick={() => void syncNow()} disabled={busy}>
@@ -1031,7 +1070,7 @@ export default function App() {
         </p>
       </section>
 
-      <section className="card" aria-labelledby="transparency-heading">
+      <section className="card" aria-labelledby="transparency-heading" hidden={tab !== "sync"}>
         <div className="card-head">
           <h2 id="transparency-heading">Transparency log</h2>
           <button type="button" onClick={() => void refreshTransparency()} disabled={busy}>
@@ -1050,7 +1089,7 @@ export default function App() {
         </p>
       </section>
 
-      <section className="card" aria-labelledby="diagnostics-heading">
+      <section className="card" aria-labelledby="diagnostics-heading" hidden={tab !== "about"}>
         <div className="card-head">
           <h2 id="diagnostics-heading">Diagnostics</h2>
           <button
@@ -1069,7 +1108,7 @@ export default function App() {
         </p>
       </section>
 
-      <section className="card" aria-labelledby="crash-heading">
+      <section className="card" aria-labelledby="crash-heading" hidden={tab !== "about"}>
         <h2 id="crash-heading">Crash reporting</h2>
         {telemetry ? (
           <>
@@ -1114,7 +1153,7 @@ export default function App() {
         )}
       </section>
 
-      <section className="card" aria-labelledby="update-heading">
+      <section className="card" aria-labelledby="update-heading" hidden={tab !== "about"}>
         <div className="card-head">
           <h2 id="update-heading">Updates</h2>
           <button type="button" onClick={() => void checkUpdates()} disabled={busy}>
@@ -1147,7 +1186,7 @@ export default function App() {
         ) : null}
       </section>
 
-      <section className="card" aria-labelledby="db-heading">
+      <section className="card" aria-labelledby="db-heading" hidden={tab !== "about"}>
         <h2 id="db-heading">Local database</h2>
         {store ? (
           <>
@@ -1181,19 +1220,31 @@ export default function App() {
         )}
       </section>
 
-      <section className="card">
+      <section className="card" hidden={tab !== "about"}>
         <h2>Privacy</h2>
         <p className="muted">
           Screenshots only run while a timer is on, always with a visible indicator. You can review
           and delete each one before your team ever sees it.
         </p>
       </section>
+      </div>
 
-      <footer className="actions">
-        <button type="button" onClick={() => void hideToTray()}>
+      <footer className="status-bar">
+        <span
+          className={`status-message${statusIsError ? " error" : ""}`}
+          role="status"
+          title={statusMessage ?? undefined}
+        >
+          {statusMessage}
+        </span>
+        <button
+          type="button"
+          className="status-action"
+          onClick={() => void hideToTray()}
+          title="Closing the window keeps the agent running in the tray."
+        >
           Hide to tray
         </button>
-        <span className="muted">Close keeps the agent running in the tray.</span>
       </footer>
     </main>
   );
