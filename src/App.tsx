@@ -600,7 +600,11 @@ export default function App() {
   }
 
   async function hideToTray() {
-    await getCurrentWindow().hide();
+    try {
+      await getCurrentWindow().hide();
+    } catch (reason) {
+      setError(`Could not hide the window to the tray: ${String(reason)}`);
+    }
   }
 
   const signedIn = device?.signedIn ?? false;
