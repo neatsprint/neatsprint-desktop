@@ -7,6 +7,7 @@
   --text-tertiary: #94a3b8;
   --primary: #4f46e5;
   --primary-soft: #e0e7ff;
+  --primary-hover: #4338ca;
   --danger: #b91c1c;
   color-scheme: light dark;
 }
@@ -21,6 +22,7 @@
     --text-tertiary: #64748b;
     --primary: #818cf8;
     --primary-soft: #312e81;
+    --primary-hover: #6d78f0;
     --danger: #fca5a5;
   }
 }
@@ -147,6 +149,13 @@ button.primary {
   background: var(--primary);
   color: #fff;
   font-weight: 600;
+}
+
+/* The generic `button:hover` rule above would otherwise replace the primary background with the
+   page colour, leaving white text on a white background. */
+button.primary:hover:not(:disabled) {
+  background: var(--primary-hover);
+  color: #fff;
 }
 
 button.primary:disabled {
