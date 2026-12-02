@@ -439,3 +439,71 @@ input:focus {
     animation: none;
   }
 }
+
+.top-timer {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: -16px -16px 0;
+  padding: 10px 16px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+
+.top-timer.paused {
+  background: #fffbeb;
+  border-bottom-color: #f59e0b;
+}
+
+.top-clock {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.top-clock-time {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 26px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.top-clock-state {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.top-timer.paused .top-clock-time {
+  color: #b45309;
+}
+
+.top-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.top-actions button {
+  padding: 6px 10px;
+}
+
+.top-actions button.primary {
+  margin-top: 0;
+}
+
+@media (prefers-color-scheme: dark) {
+  .top-timer.paused {
+    background: #3a2c08;
+    border-bottom-color: #b45309;
+  }
+
+  .top-timer.paused .top-clock-time {
+    color: #fbbf24;
+  }
+}
