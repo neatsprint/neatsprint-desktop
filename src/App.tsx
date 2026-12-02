@@ -794,7 +794,7 @@ export default function App() {
             </div>
             <div>
               <dt>Timer</dt>
-              <dd className="capitalize">{status.timerState}</dd>
+              <dd className="capitalize">{timer?.state ?? status.timerState}</dd>
             </div>
           </dl>
         ) : (
