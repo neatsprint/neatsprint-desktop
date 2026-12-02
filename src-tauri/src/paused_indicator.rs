@@ -60,11 +60,7 @@ fn apply(app: &AppHandle, paused: bool) {
     }
 
     if let Some(tray) = app.tray_by_id("main") {
-        let icon = if paused {
-            paused_icon()
-        } else {
-            app.default_window_icon().cloned()
-        };
+        let icon = if paused { paused_icon() } else { normal_icon() };
         let _ = tray.set_icon(icon);
         let _ = tray.set_tooltip(Some(if paused {
             "NeatSprint Agent - paused"
@@ -74,10 +70,8 @@ fn apply(app: &AppHandle, paused: bool) {
     }
 }
 
-fn paused_icon() -> Option<tauri::image::Image<'static>> {
-    let image = image::load_from_memory(include_bytes!("../icons/paused-32.png"))
-        .ok()?
-        .to_rgba8();
+fn decode_icon(bytes: &[u8]) -> Option<tauri::image::Image<'static>> {
+    let image = image::load_from_memory(bytes).ok()?.to_rgba8();
     let (width, height) = image.dimensions();
     Some(tauri::image::Image::new_owned(
         image.into_raw(),
@@ -86,63 +80,54 @@ fn paused_icon() -> Option<tauri::image::Image<'static>> {
     ))
 }
 
+fn normal_icon() -> Option<tauri::image::Image<'static>> {
+    decode_icon(include_bytes!("../icons/32x32.png"))
+}
+
+fn paused_icon() -> Option<tauri::image::Image<'static>> {
+    decode_icon(include_bytes!("../icons/paused-32.png"))
+}
+
 #[cfg(windows)]
 mod windows_icon {
     use std::os::windows::ffi::OsStrExt;
-    use std::path::PathBuf;
-    use std::sync::{Mutex, OnceLock};
+    use std::path::{Path, PathBuf};
+    use std::sync::OnceLock;
 
     use tauri::WebviewWindow;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClassLongPtrW, GetSystemMetrics, LoadImageW, SendMessageW, GCLP_HICON, GCLP_HICONSM,
-        HICON, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_LOADFROMFILE, SM_CXICON, SM_CXSMICON,
-        WM_GETICON, WM_SETICON,
+        GetSystemMetrics, LoadImageW, SendMessageW, HICON, ICON_BIG, ICON_SMALL, IMAGE_ICON,
+        LR_LOADFROMFILE, SM_CXICON, SM_CXSMICON, WM_SETICON,
     };
 
-    /// Original `ICON_BIG`/`ICON_SMALL` handles, captured before the first swap.
-    static ORIGINAL: Mutex<Option<(isize, isize)>> = Mutex::new(None);
+    struct Icons {
+        normal_big: isize,
+        normal_small: isize,
+        paused_big: isize,
+        paused_small: isize,
+    }
 
     pub fn set_paused(window: &WebviewWindow, paused: bool) {
         let Ok(raw) = window.hwnd() else {
             return;
         };
         let hwnd = HWND(raw.0);
-
-        if paused {
-            let big = load(unsafe { GetSystemMetrics(SM_CXICON) });
-            let small = load(unsafe { GetSystemMetrics(SM_CXSMICON) });
-            if big.0.is_null() && small.0.is_null() {
-                return;
-            }
-            let Ok(mut original) = ORIGINAL.lock() else {
-                return;
-            };
-            if original.is_none() {
-                *original = Some((current(hwnd, ICON_BIG), current(hwnd, ICON_SMALL)));
-            }
-            set(hwnd, ICON_BIG, big);
-            set(hwnd, ICON_SMALL, small);
-        } else if let Ok(mut original) = ORIGINAL.lock() {
-            if let Some((big, small)) = original.take() {
-                set(hwnd, ICON_BIG, HICON(big as *mut _));
-                set(hwnd, ICON_SMALL, HICON(small as *mut _));
-            }
-        }
-    }
-
-    fn current(hwnd: HWND, which: u32) -> isize {
-        let value = unsafe { SendMessageW(hwnd, WM_GETICON, WPARAM(which as usize), LPARAM(0)) };
-        if value.0 != 0 {
-            return value.0;
-        }
-        let index = if which == ICON_BIG {
-            GCLP_HICON
+        let icons = icons();
+        // Always set an explicit icon, including when resuming: clearing the icon with a null
+        // handle leaves the taskbar button showing the last (paused) bitmap on Windows.
+        let (big, small) = if paused {
+            (icons.paused_big, icons.paused_small)
         } else {
-            GCLP_HICONSM
+            (icons.normal_big, icons.normal_small)
         };
-        unsafe { GetClassLongPtrW(hwnd, index) as isize }
+        if big != 0 {
+            set(hwnd, ICON_BIG, HICON(big as *mut _));
+        }
+        if small != 0 {
+            set(hwnd, ICON_SMALL, HICON(small as *mut _));
+        }
     }
 
     fn set(hwnd: HWND, which: u32, icon: HICON) {
@@ -156,8 +141,22 @@ mod windows_icon {
         }
     }
 
-    fn load(size: i32) -> HICON {
-        let path = icon_path();
+    fn icons() -> &'static Icons {
+        static ICONS: OnceLock<Icons> = OnceLock::new();
+        ICONS.get_or_init(|| {
+            let (normal, paused) = icon_paths();
+            let big = unsafe { GetSystemMetrics(SM_CXICON) };
+            let small = unsafe { GetSystemMetrics(SM_CXSMICON) };
+            Icons {
+                normal_big: load(normal, big),
+                normal_small: load(normal, small),
+                paused_big: load(paused, big),
+                paused_small: load(paused, small),
+            }
+        })
+    }
+
+    fn load(path: &Path, size: i32) -> isize {
         let wide: Vec<u16> = path
             .as_os_str()
             .encode_wide()
@@ -174,17 +173,19 @@ mod windows_icon {
             )
         };
         match handle {
-            Ok(handle) => HICON(handle.0),
-            Err(_) => HICON(std::ptr::null_mut()),
+            Ok(handle) => handle.0 as isize,
+            Err(_) => 0,
         }
     }
 
-    fn icon_path() -> &'static PathBuf {
-        static PATH: OnceLock<PathBuf> = OnceLock::new();
-        PATH.get_or_init(|| {
-            let path = std::env::temp_dir().join("neatsprint-agent-paused.ico");
-            let _ = std::fs::write(&path, include_bytes!("../icons/paused.ico"));
-            path
+    fn icon_paths() -> &'static (PathBuf, PathBuf) {
+        static PATHS: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+        PATHS.get_or_init(|| {
+            let normal = std::env::temp_dir().join("neatsprint-agent-icon.ico");
+            let paused = std::env::temp_dir().join("neatsprint-agent-paused.ico");
+            let _ = std::fs::write(&normal, include_bytes!("../icons/icon.ico"));
+            let _ = std::fs::write(&paused, include_bytes!("../icons/paused.ico"));
+            (normal, paused)
         })
     }
 }
