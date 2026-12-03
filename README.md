@@ -3,8 +3,8 @@
 NeatSprint desktop agent — the primary work surface for tracking time and capturing
 privacy-controlled screenshots.
 
-> **Status**: in development for milestone **M3** (ADR-019, ADR-020). The scaffold lands with
-> `M3-T22`; this repository currently holds the plan, licence and automation config.
+> **Status**: M3 complete (ADR-020). The agent ships the tray-first timer, encrypted capture
+> queue, device-bound auth and the tabbed UI (Account, Track, Capture, Sync, About).
 
 ## Setup (Windows first)
 
@@ -42,12 +42,37 @@ hides the window and re-focuses it when a second instance is started.
 
 ```text
 src/          React UI (TypeScript strict)
-src-tauri/    Rust core: tray, IPC commands, and module stubs for M3-T23..T29
-              (device, db, capture, sync, timer)
+src-tauri/    Rust core: tray, IPC commands, device identity, SQLCipher store,
+              timer, capture, sync, remote commands and the signed updater
 ```
 
-The updater plugin is intentionally absent until `M3-T32`; it needs a real signing key and
-endpoints rather than a placeholder.
+Release builds need an updater signing key (see below); the plugin is otherwise configured.
+
+## Debug
+
+Full guide: `docs/DESKTOP_AGENT_DEBUG.md` in the platform repository.
+
+```powershell
+# API + web from the platform repository
+docker compose up -d
+
+# agent in dev (Vite :1420, hot reload)
+npm run tauri dev
+
+# debug binary (no installer)
+npx tauri build --debug --no-bundle
+$env:NEATSPRINT_API_BASE = "http://localhost:8000/api/v1"
+$env:RUST_LOG = "neatsprint_agent=debug"
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9222"
+& ".\src-tauri\target\debug\neatsprint-agent.exe"
+```
+
+- Demo login: `owner@acme-labs.com` / `NeatSprint!2026`; Google sign-in uses the browser flow.
+- Logs: `%APPDATA%\NeatSprint\transparency.log` and `crashes.log`; Rust tracing goes to stderr.
+- DevTools: connect over CDP at `http://127.0.0.1:9222` (Playwright `connectOverCDP`) and call
+  `window.__TAURI_INTERNALS__.invoke("timer_status")`; see the guide for the command list.
+- Local state: `%APPDATA%\NeatSprint\agent.db` (SQLCipher) and the `com.neatsprint.agent`
+  credentials; the guide covers sign-out vs full reset.
 
 ## Installers, signing and updates
 
@@ -69,7 +94,7 @@ npx tauri build
 - **Update endpoint**: `tauri.conf.json` points at a local static server
   (`http://localhost:8080/updates/...`); point it at the release host when the update server exists.
 
-## Planned stack
+## Stack
 
 | Component      | Choice                                             |
 | :------------- | :------------------------------------------------- |
@@ -80,7 +105,7 @@ npx tauri build
 | Updates        | Signed Ed25519 update manifest                     |
 | Platforms      | Windows 10/11 first, macOS next, Linux best-effort |
 
-## Planned responsibilities
+## Responsibilities
 
 - Tray-first timer: start/stop/switch, idle detection, crash-safe resume.
 - Randomised screenshots only while a timer runs; local encrypted queue.
