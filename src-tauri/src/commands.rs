@@ -62,6 +62,12 @@ pub async fn timer_stop(comment: Option<String>) -> Result<TimerSnapshot, String
     crate::live::stop_timer(comment.as_deref()).await
 }
 
+/// Move a task to another status (used by the stop dialog's next-status option).
+#[tauri::command]
+pub async fn task_transition(item_id: String, status: String) -> Result<String, String> {
+    crate::live::transition_task(&item_id, &status).await
+}
+
 /// Device identity: created on first run, public half only ever leaves the machine.
 #[tauri::command]
 pub fn device_status() -> Result<DeviceStatus, String> {

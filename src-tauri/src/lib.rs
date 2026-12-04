@@ -90,6 +90,7 @@ pub fn run() {
             commands::timer_pause,
             commands::timer_resume,
             commands::timer_stop,
+            commands::task_transition,
             commands::sign_out
         ])
         .run(tauri::generate_context!())

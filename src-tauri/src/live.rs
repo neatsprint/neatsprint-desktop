@@ -53,7 +53,8 @@ pub async fn start_timer(item_id: Option<&str>) -> Result<TimerSnapshot, String>
     Ok(snapshot)
 }
 
-/// Move a `TODO` item to `IN_PROGRESS` when its timer starts (server-side, then the cache).
+/// Move a task to `IN_PROGRESS` when its timer starts (server-side, then the cache).
+/// `IN_REVIEW` and `DONE` are reopened after the user confirms in the start dialog.
 async fn mark_in_progress(item_id: &str) -> Result<bool, String> {
     let client = ApiClient::from_env();
     let status = client
@@ -71,13 +72,29 @@ async fn mark_in_progress(item_id: &str) -> Result<bool, String> {
         .map_err(|error| error.to_string())?;
     crate::transparency::log(
         "task.transitioned",
-        json!({ "item_id": item_id, "from": "TODO", "to": "IN_PROGRESS" }),
+        json!({ "item_id": item_id, "to": "IN_PROGRESS" }),
     );
     Ok(true)
 }
 
 fn should_mark_in_progress(status: &str) -> bool {
-    status == "TODO"
+    matches!(status, "TODO" | "IN_REVIEW" | "DONE")
+}
+
+/// Move a task without opening a timer (the stop dialog's next-status option).
+pub async fn transition_task(item_id: &str, status: &str) -> Result<String, String> {
+    let client = ApiClient::from_env();
+    client
+        .transition_item(item_id, status)
+        .await
+        .map_err(|error| error.to_string())?;
+    crate::db::with_store(|store| store.set_task_status(item_id, status))
+        .map_err(|error| error.to_string())?;
+    crate::transparency::log(
+        "task.transitioned",
+        json!({ "item_id": item_id, "to": status, "source": "stop_dialog" }),
+    );
+    Ok(status.to_string())
 }
 
 async fn publish_start(item_id: Option<&str>) -> Result<(), String> {
@@ -378,9 +395,14 @@ mod tests {
     use super::should_mark_in_progress;
 
     #[test]
-    fn only_todo_items_move_to_in_progress() {
-        assert!(should_mark_in_progress("TODO"));
-        for status in ["IN_PROGRESS", "IN_REVIEW", "BLOCKED", "DONE", ""] {
+    fn starting_reopens_review_and_done_tasks_as_in_progress() {
+        for status in ["TODO", "IN_REVIEW", "DONE"] {
+            assert!(
+                should_mark_in_progress(status),
+                "{status} should move to IN_PROGRESS when its timer starts"
+            );
+        }
+        for status in ["IN_PROGRESS", "BLOCKED", ""] {
             assert!(
                 !should_mark_in_progress(status),
                 "{status} must not be moved by starting a timer"

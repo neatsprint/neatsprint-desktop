@@ -137,13 +137,23 @@ function fileSize(bytes: number): string {
 const STATUS_LABELS: Record<string, string> = {
   TODO: "To do",
   IN_PROGRESS: "In progress",
-  IN_REVIEW: "Review",
+  IN_REVIEW: "In review",
   BLOCKED: "Blocked",
   DONE: "Done",
 };
 
 function statusLabel(status: string): string {
   return STATUS_LABELS[status] ?? status;
+}
+
+// The status offered under the stop comment: the next step in the workflow.
+const NEXT_STATUS: Record<string, string> = {
+  IN_PROGRESS: "IN_REVIEW",
+  IN_REVIEW: "DONE",
+};
+
+function nextStatusFor(status: string): string | null {
+  return NEXT_STATUS[status] ?? null;
 }
 
 function clock(totalSeconds: number): string {
@@ -170,6 +180,8 @@ export default function App() {
   const [showAllTasks, setShowAllTasks] = useState(false);
   const [stopOpen, setStopOpen] = useState(false);
   const [stopComment, setStopComment] = useState("");
+  const [moveOnStop, setMoveOnStop] = useState(false);
+  const [startConfirm, setStartConfirm] = useState<CachedTask | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [store, setStore] = useState<DbStatus | null>(null);
@@ -274,7 +286,11 @@ export default function App() {
     }
   }
 
-  async function timerAction(action: "start" | "pause" | "resume" | "stop", comment?: string) {
+  async function timerAction(
+    action: "start" | "pause" | "resume" | "stop",
+    comment?: string,
+    move?: { itemId: string; status: string } | null,
+  ) {
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -288,18 +304,19 @@ export default function App() {
       const next = await invoke<TimerSnapshot>(`timer_${action}`, args);
       setTimer(next);
       if (action === "start") {
-        // The agent moves a TODO task to IN_PROGRESS when the session opens.
+        // The agent moves TODO, IN_REVIEW and DONE tasks to IN_PROGRESS.
         setTasks(await invoke<CachedTask[]>("cached_tasks"));
       }
       if (action === "stop") {
         setStopOpen(false);
         setStopComment("");
-        setNotice(
-          comment?.trim()
-            ? "Timer stopped; the entry and your comment are queued for sync."
-            : "Timer stopped; the entry is queued for sync.",
-        );
+        setMoveOnStop(false);
+        const base = comment?.trim()
+          ? "Timer stopped; the entry and your comment are queued for sync."
+          : "Timer stopped; the entry is queued for sync.";
+        setNotice(base);
         setStore(await invoke<DbStatus>("db_status"));
+        if (move) await moveTask(move, base);
       }
     } catch (reason) {
       setError(String(reason));
@@ -308,9 +325,31 @@ export default function App() {
     }
   }
 
+  // Apply the stop dialog's optional "next status" once the entry is saved.
+  async function moveTask(move: { itemId: string; status: string }, base: string) {
+    try {
+      await invoke<string>("task_transition", move);
+      setTasks(await invoke<CachedTask[]>("cached_tasks"));
+      setNotice(`${base} Task moved to ${statusLabel(move.status)}.`);
+    } catch (reason) {
+      setError(
+        `Timer stopped, but the task could not move to ${statusLabel(move.status)}: ${String(reason)}`,
+      );
+    }
+  }
+
+  function requestStart() {
+    if (selected && (selected.status === "IN_REVIEW" || selected.status === "DONE")) {
+      setStartConfirm(selected);
+      return;
+    }
+    void timerAction("start");
+  }
+
   function beginStop() {
     setError(null);
     setStopComment("");
+    setMoveOnStop(false);
     setStopOpen(true);
   }
 
@@ -318,6 +357,7 @@ export default function App() {
     if (busy) return;
     setStopOpen(false);
     setStopComment("");
+    setMoveOnStop(false);
   }
 
   async function captureNow() {
@@ -643,6 +683,14 @@ export default function App() {
 
   const signedIn = device?.signedIn ?? false;
   const selected = tasks.find((task) => task.id === selectedId) ?? null;
+  const trackedTask = timer?.itemId
+    ? (tasks.find((task) => task.id === timer.itemId) ?? null)
+    : null;
+  const stopNextStatus = trackedTask ? nextStatusFor(trackedTask.status) : null;
+  const stopMove =
+    moveOnStop && trackedTask && stopNextStatus
+      ? { itemId: trackedTask.id, status: stopNextStatus }
+      : null;
   const deviceAlert =
     deviceState === "suspended"
       ? "This device is suspended by your administrator. Tracking and capture are paused."
@@ -920,7 +968,7 @@ export default function App() {
                   <button
                     type="button"
                     className="primary"
-                    onClick={() => void timerAction("start")}
+                    onClick={requestStart}
                     disabled={busy || deviceState !== "active"}
                   >
                     Start timer
@@ -1288,7 +1336,7 @@ export default function App() {
             <h2 id="stop-heading">Stop tracking</h2>
             <p className="muted">
               {clock(timer?.elapsedSeconds ?? 0)} on{" "}
-              {selected ? `${selected.key} · ${selected.title}` : "no task"}
+              {trackedTask ? `${trackedTask.key} · ${trackedTask.title}` : "no task"}
             </p>
             <label>
               What did you work on? (optional)
@@ -1298,7 +1346,7 @@ export default function App() {
                 onKeyDown={(event) => {
                   if (event.key === "Escape") cancelStop();
                   if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-                    void timerAction("stop", stopComment);
+                    void timerAction("stop", stopComment, stopMove);
                   }
                 }}
                 maxLength={2000}
@@ -1307,16 +1355,82 @@ export default function App() {
                 placeholder="Saved as the comment of this time entry."
               />
             </label>
+            {trackedTask && stopNextStatus ? (
+              <div className="status-step">
+                <span className="muted">Task status</span>
+                <div className="status-line">
+                  <button
+                    type="button"
+                    className={`status-move${moveOnStop ? " active" : ""}`}
+                    aria-pressed={moveOnStop}
+                    onClick={() => setMoveOnStop((value) => !value)}
+                    disabled={busy}
+                    title={`Move the task to ${statusLabel(stopNextStatus)} when you stop`}
+                  >
+                    {statusLabel(trackedTask.status)}
+                    <span aria-hidden="true">→</span>
+                    {statusLabel(stopNextStatus)}
+                  </button>
+                  <span className="status-hint">
+                    {moveOnStop ? "Will move when you stop." : "Click to move when you stop."}
+                  </span>
+                </div>
+              </div>
+            ) : null}
             <div className="row">
               <button
                 type="button"
                 className="primary"
-                onClick={() => void timerAction("stop", stopComment)}
+                onClick={() => void timerAction("stop", stopComment, stopMove)}
                 disabled={busy}
               >
                 Stop and queue
               </button>
               <button type="button" onClick={cancelStop} disabled={busy}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {startConfirm ? (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onClick={() => {
+            if (!busy) setStartConfirm(null);
+          }}
+        >
+          <div
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="start-heading"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h2 id="start-heading">Start this task?</h2>
+            <p className="muted">
+              {startConfirm.key} · {startConfirm.title}
+            </p>
+            <p>
+              This task is {startConfirm.status === "DONE" ? "Done" : "In review"}. Starting the
+              timer will move it to <strong>In progress</strong>.
+            </p>
+            <div className="row">
+              <button
+                type="button"
+                className="primary"
+                autoFocus
+                onClick={() => {
+                  setStartConfirm(null);
+                  void timerAction("start");
+                }}
+                disabled={busy}
+              >
+                Start and move to In progress
+              </button>
+              <button type="button" onClick={() => setStartConfirm(null)} disabled={busy}>
                 Cancel
               </button>
             </div>
