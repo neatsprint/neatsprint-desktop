@@ -46,7 +46,7 @@ async fn main() {
         Err(error) => println!("screenshot lookup failed: {error}"),
     }
 
-    let stopped = live::stop_timer().await.expect("stop timer");
+    let stopped = live::stop_timer(None).await.expect("stop timer");
     println!("timer stopped: {:?}s", stopped.stopped_seconds);
 
     match client.signed_get("/work/current").await {

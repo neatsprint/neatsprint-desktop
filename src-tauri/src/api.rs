@@ -524,7 +524,7 @@ impl ApiClient {
         match self.signed_post("/work/start", body.clone()).await {
             Ok(value) => Ok(Self::id_from(&value)),
             Err(DeviceError::Api(ref message)) if message.starts_with("session_exists") => {
-                let _ = self.stop_work(None, None).await;
+                let _ = self.stop_work(None, None, None).await;
                 let value = self.signed_post("/work/start", body).await?;
                 Ok(Self::id_from(&value))
             }
@@ -532,21 +532,25 @@ impl ApiClient {
         }
     }
 
+    /// Stop the server session. Returns `false` when the server had no active session,
+    /// so the caller knows the queued worklog still needs `/work/sync`.
     pub async fn stop_work(
         &self,
         elapsed_seconds: Option<i64>,
         client_id: Option<&str>,
-    ) -> Result<(), DeviceError> {
+        comment: Option<&str>,
+    ) -> Result<bool, DeviceError> {
         let body = json!({
             "elapsed_seconds": elapsed_seconds,
             "client_id": client_id,
+            "comment": comment,
         })
         .to_string()
         .into_bytes();
         match self.signed_post("/work/stop", body).await {
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(true),
             Err(DeviceError::Api(ref message)) if message.starts_with("no_active_session") => {
-                Ok(())
+                Ok(false)
             }
             Err(error) => Err(error),
         }

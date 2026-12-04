@@ -168,6 +168,8 @@ export default function App() {
   const linkPollId = useRef(0);
   const [tab, setTab] = useState<Tab>("account");
   const [showAllTasks, setShowAllTasks] = useState(false);
+  const [stopOpen, setStopOpen] = useState(false);
+  const [stopComment, setStopComment] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [store, setStore] = useState<DbStatus | null>(null);
@@ -272,21 +274,31 @@ export default function App() {
     }
   }
 
-  async function timerAction(action: "start" | "pause" | "resume" | "stop") {
+  async function timerAction(action: "start" | "pause" | "resume" | "stop", comment?: string) {
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const next = await invoke<TimerSnapshot>(`timer_${action}`, {
-        itemId: action === "start" ? selectedId : null,
-      });
+      const args =
+        action === "start"
+          ? { itemId: selectedId }
+          : action === "stop"
+            ? { comment: comment?.trim() || null }
+            : {};
+      const next = await invoke<TimerSnapshot>(`timer_${action}`, args);
       setTimer(next);
       if (action === "start") {
         // The agent moves a TODO task to IN_PROGRESS when the session opens.
         setTasks(await invoke<CachedTask[]>("cached_tasks"));
       }
       if (action === "stop") {
-        setNotice("Timer stopped; the entry is queued for sync.");
+        setStopOpen(false);
+        setStopComment("");
+        setNotice(
+          comment?.trim()
+            ? "Timer stopped; the entry and your comment are queued for sync."
+            : "Timer stopped; the entry is queued for sync.",
+        );
         setStore(await invoke<DbStatus>("db_status"));
       }
     } catch (reason) {
@@ -294,6 +306,18 @@ export default function App() {
     } finally {
       setBusy(false);
     }
+  }
+
+  function beginStop() {
+    setError(null);
+    setStopComment("");
+    setStopOpen(true);
+  }
+
+  function cancelStop() {
+    if (busy) return;
+    setStopOpen(false);
+    setStopComment("");
   }
 
   async function captureNow() {
@@ -661,7 +685,7 @@ export default function App() {
               </button>
             ) : null}
             {timer && timer.state !== "idle" ? (
-              <button type="button" onClick={() => void timerAction("stop")} disabled={busy}>
+              <button type="button" onClick={beginStop} disabled={busy}>
                 Stop and queue
               </button>
             ) : null}
@@ -913,7 +937,7 @@ export default function App() {
                   </button>
                 ) : null}
                 {timer.state !== "idle" ? (
-                  <button type="button" onClick={() => void timerAction("stop")} disabled={busy}>
+                  <button type="button" onClick={beginStop} disabled={busy}>
                     Stop and queue
                   </button>
                 ) : null}
@@ -1251,6 +1275,54 @@ export default function App() {
           Hide to tray
         </button>
       </footer>
+
+      {stopOpen ? (
+        <div className="modal-backdrop" role="presentation" onClick={cancelStop}>
+          <div
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="stop-heading"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h2 id="stop-heading">Stop tracking</h2>
+            <p className="muted">
+              {clock(timer?.elapsedSeconds ?? 0)} on{" "}
+              {selected ? `${selected.key} · ${selected.title}` : "no task"}
+            </p>
+            <label>
+              What did you work on? (optional)
+              <textarea
+                value={stopComment}
+                onChange={(event) => setStopComment(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") cancelStop();
+                  if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+                    void timerAction("stop", stopComment);
+                  }
+                }}
+                maxLength={2000}
+                rows={3}
+                autoFocus
+                placeholder="Saved as the comment of this time entry."
+              />
+            </label>
+            <div className="row">
+              <button
+                type="button"
+                className="primary"
+                onClick={() => void timerAction("stop", stopComment)}
+                disabled={busy}
+              >
+                Stop and queue
+              </button>
+              <button type="button" onClick={cancelStop} disabled={busy}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </main>
   );
 }

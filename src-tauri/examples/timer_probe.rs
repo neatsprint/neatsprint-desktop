@@ -23,7 +23,7 @@ fn main() {
             std::thread::sleep(std::time::Duration::from_secs(3));
             with_store(timer::snapshot_now)
         }),
-        "stop" => with_store(timer::stop),
+        "stop" => with_store(|store| timer::stop(store, None)),
         _ => with_store(timer::snapshot_now),
     };
 
