@@ -305,7 +305,55 @@ input:focus {
 
 .modal .row {
   margin-top: 0;
+  align-items: center;
   justify-content: flex-end;
+}
+
+.modal .row button.primary {
+  margin-top: 0;
+}
+
+.status-step {
+  display: grid;
+  gap: 4px;
+}
+
+.status-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.status-move {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-style: dashed;
+  border-radius: 999px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.status-move.active {
+  border-style: solid;
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.status-move:hover:not(:disabled) {
+  background: var(--bg);
+}
+
+.status-move.active:hover:not(:disabled) {
+  background: var(--primary-soft);
+}
+
+.status-hint {
+  font-size: 11px;
+  color: var(--text-tertiary);
 }
 
 .timer-clock {
