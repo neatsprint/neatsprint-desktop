@@ -87,7 +87,7 @@ async fn publish_start(item_id: Option<&str>) -> Result<(), String> {
         .ok_or_else(|| "device is not registered".to_string())?;
 
     // Clear any stale server session left by a crash before opening a new one.
-    let _ = client.stop_work(None, None).await;
+    let _ = client.stop_work(None, None, None).await;
     if let Some(previous) = crate::db::with_store(|store| Ok(get(store, K_MONITOR)))
         .ok()
         .flatten()
@@ -138,13 +138,26 @@ fn has_session() -> bool {
     crate::db::with_store(|store| Ok(get(store, K_WORK).is_some())).unwrap_or(false)
 }
 
-pub async fn stop_timer() -> Result<TimerSnapshot, String> {
-    let snapshot = crate::db::with_store(crate::timer::stop).map_err(|e| e.to_string())?;
+/// Trim the optional stop comment and keep it inside the server's 2000-character limit.
+fn stop_comment(comment: Option<&str>) -> Option<String> {
+    comment
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(|text| text.chars().take(2000).collect())
+}
+
+pub async fn stop_timer(comment: Option<&str>) -> Result<TimerSnapshot, String> {
+    let comment = stop_comment(comment);
+    let snapshot = crate::db::with_store(|store| crate::timer::stop(store, comment.as_deref()))
+        .map_err(|e| e.to_string())?;
     if let (Some(client_id), Some(seconds)) = (snapshot.client_id.clone(), snapshot.stopped_seconds)
     {
         let client = ApiClient::from_env();
-        match client.stop_work(Some(seconds), Some(&client_id)).await {
-            Ok(()) => {
+        match client
+            .stop_work(Some(seconds), Some(&client_id), comment.as_deref())
+            .await
+        {
+            Ok(true) => {
                 if let Some(monitor) = crate::db::with_store(|store| Ok(get(store, K_MONITOR)))
                     .ok()
                     .flatten()
@@ -163,10 +176,32 @@ pub async fn stop_timer() -> Result<TimerSnapshot, String> {
                     json!({ "seconds": seconds, "live": true }),
                 );
             }
+            Ok(false) => {
+                // The whole run was offline, so the server never opened a session.
+                // Keep the queued worklog: /work/sync will record it with this
+                // client id, comment included.
+                if let Some(monitor) = crate::db::with_store(|store| Ok(get(store, K_MONITOR)))
+                    .ok()
+                    .flatten()
+                {
+                    let _ = client.stop_monitoring(&monitor).await;
+                }
+                let _ = crate::db::with_store(|store| {
+                    store.set_sync_state(K_WORK, "")?;
+                    store.set_sync_state(K_MONITOR, "")?;
+                    store.set_sync_state(K_PENDING_STOP, "")?;
+                    Ok(())
+                });
+                crate::transparency::log(
+                    "session.stop",
+                    json!({ "seconds": seconds, "live": false, "queued": true }),
+                );
+            }
             Err(error) => {
                 let pending = json!({
                     "client_id": client_id,
                     "elapsed_seconds": seconds,
+                    "comment": comment,
                 })
                 .to_string();
                 let _ =
@@ -181,7 +216,8 @@ pub async fn stop_timer() -> Result<TimerSnapshot, String> {
     Ok(snapshot)
 }
 
-/// Push a stop that failed offline; the queued entry is removed once the server accepts it.
+/// Push a stop that failed offline. If the server session is still open it is stopped and the
+/// queued entry removed; if the run started offline the entry stays queued for `/work/sync`.
 pub async fn retry_pending_stop(client: &ApiClient) {
     let Some(raw) = crate::db::with_store(|store| Ok(get(store, K_PENDING_STOP)))
         .ok()
@@ -197,24 +233,37 @@ pub async fn retry_pending_stop(client: &ApiClient) {
         return;
     }
     let seconds = value["elapsed_seconds"].as_i64().unwrap_or(0);
-    if client
-        .stop_work(Some(seconds), Some(&client_id))
+    let comment = value["comment"].as_str().filter(|text| !text.is_empty());
+    match client
+        .stop_work(Some(seconds), Some(&client_id), comment)
         .await
-        .is_ok()
     {
-        if let Some(monitor) = crate::db::with_store(|store| Ok(get(store, K_MONITOR)))
-            .ok()
-            .flatten()
-        {
-            let _ = client.stop_monitoring(&monitor).await;
+        Ok(true) => {
+            if let Some(monitor) = crate::db::with_store(|store| Ok(get(store, K_MONITOR)))
+                .ok()
+                .flatten()
+            {
+                let _ = client.stop_monitoring(&monitor).await;
+            }
+            let _ = crate::db::with_store(|store| {
+                store.delete_worklog(&client_id)?;
+                store.set_sync_state(K_PENDING_STOP, "")?;
+                store.set_sync_state(K_WORK, "")?;
+                store.set_sync_state(K_MONITOR, "")?;
+                Ok(())
+            });
         }
-        let _ = crate::db::with_store(|store| {
-            store.delete_worklog(&client_id)?;
-            store.set_sync_state(K_PENDING_STOP, "")?;
-            store.set_sync_state(K_WORK, "")?;
-            store.set_sync_state(K_MONITOR, "")?;
-            Ok(())
-        });
+        Ok(false) => {
+            // No server session to stop (the run started offline). Leave the
+            // queued worklog for /work/sync instead of dropping the entry.
+            let _ = crate::db::with_store(|store| {
+                store.set_sync_state(K_PENDING_STOP, "")?;
+                store.set_sync_state(K_WORK, "")?;
+                store.set_sync_state(K_MONITOR, "")?;
+                Ok(())
+            });
+        }
+        Err(_) => {}
     }
 }
 

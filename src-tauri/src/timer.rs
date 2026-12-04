@@ -247,11 +247,15 @@ fn resume_at(store: &LocalStore, now: DateTime<Utc>) -> Result<TimerSnapshot, Db
     Ok(snapshot(&state, store, now))
 }
 
-pub fn stop(store: &LocalStore) -> Result<TimerSnapshot, DbError> {
-    stop_at(store, Utc::now())
+pub fn stop(store: &LocalStore, comment: Option<&str>) -> Result<TimerSnapshot, DbError> {
+    stop_at(store, Utc::now(), comment)
 }
 
-fn stop_at(store: &LocalStore, now: DateTime<Utc>) -> Result<TimerSnapshot, DbError> {
+fn stop_at(
+    store: &LocalStore,
+    now: DateTime<Utc>,
+    comment: Option<&str>,
+) -> Result<TimerSnapshot, DbError> {
     let mut state = load(store)?;
     if state.state != TimerState::Idle {
         let elapsed = elapsed_ms(&state, now);
@@ -265,7 +269,7 @@ fn stop_at(store: &LocalStore, now: DateTime<Utc>) -> Result<TimerSnapshot, DbEr
             &started.to_rfc3339(),
             &now.to_rfc3339(),
             seconds,
-            None,
+            comment,
         )?;
         state = Persisted::default();
         save(store, &state)?;
@@ -305,7 +309,7 @@ mod tests {
         assert!(!is_idle(&store).expect("running"));
         pause_at(&store, at(9, 0, 30)).expect("pause");
         assert!(!is_idle(&store).expect("paused"));
-        stop_at(&store, at(9, 1, 0)).expect("stop");
+        stop_at(&store, at(9, 1, 0), None).expect("stop");
         assert!(is_idle(&store).expect("idle again"));
     }
 
@@ -323,11 +327,31 @@ mod tests {
         assert_eq!(paused.elapsed_seconds, 30);
 
         resume_at(&store, start + Duration::seconds(60)).expect("resume");
-        let stopped = stop_at(&store, start + Duration::seconds(70)).expect("stop");
+        let stopped = stop_at(&store, start + Duration::seconds(70), None).expect("stop");
 
         assert_eq!(stopped.state, TimerState::Idle);
         assert_eq!(stopped.elapsed_seconds, 0);
         assert_eq!(stopped.queued_worklogs, 1);
+    }
+
+    #[test]
+    fn stop_records_the_comment_on_the_queued_entry() {
+        let (_dir, store) = store();
+        let start = at(9, 0, 0);
+        start_at(&store, Some("item-1"), start).expect("start");
+
+        stop_at(
+            &store,
+            start + Duration::seconds(90),
+            Some("Fixed the login redirect"),
+        )
+        .expect("stop");
+
+        let rows = store
+            .due_worklogs(&(start + Duration::seconds(120)).to_rfc3339(), 10)
+            .expect("due worklogs");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].comment.as_deref(), Some("Fixed the login redirect"));
     }
 
     #[test]
@@ -366,7 +390,7 @@ mod tests {
     #[test]
     fn stopping_an_idle_timer_queues_nothing() {
         let (_dir, store) = store();
-        let stopped = stop_at(&store, at(12, 0, 0)).expect("stop");
+        let stopped = stop_at(&store, at(12, 0, 0), None).expect("stop");
         assert_eq!(stopped.state, TimerState::Idle);
         assert_eq!(stopped.queued_worklogs, 0);
     }

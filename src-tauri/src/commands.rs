@@ -58,8 +58,8 @@ pub async fn timer_resume() -> Result<TimerSnapshot, String> {
 }
 
 #[tauri::command]
-pub async fn timer_stop() -> Result<TimerSnapshot, String> {
-    crate::live::stop_timer().await
+pub async fn timer_stop(comment: Option<String>) -> Result<TimerSnapshot, String> {
+    crate::live::stop_timer(comment.as_deref()).await
 }
 
 /// Device identity: created on first run, public half only ever leaves the machine.
