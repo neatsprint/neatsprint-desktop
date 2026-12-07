@@ -21,7 +21,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::device::KEYCHAIN_SERVICE;
 
-pub const SCHEMA_VERSION: i64 = 2;
+// v2 added pending_screenshots.session_id; v3 added the idle columns on
+// pending_worklogs (ADR-022). Existing stores only migrate when this is bumped.
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// Sync-state key holding the signed-in account's email, shown in the agent UI.
 pub const ACCOUNT_EMAIL: &str = "account.email";
@@ -223,6 +225,8 @@ fn apply_schema(conn: &Connection) -> Result<(), DbError> {
             started_at TEXT NOT NULL,
             ended_at TEXT NOT NULL,
             duration_seconds INTEGER NOT NULL,
+            idle_seconds INTEGER NOT NULL DEFAULT 0,
+            idle_note TEXT,
             comment TEXT,
             created_at TEXT NOT NULL,
             attempts INTEGER NOT NULL DEFAULT 0,
@@ -864,5 +868,55 @@ mod tests {
         assert_eq!(rows[0].id, "a");
         assert_eq!(rows[0].status, "IN_PROGRESS");
         assert_eq!(rows[1].status, "TODO", "other tasks stay untouched");
+    }
+
+    #[test]
+    fn upgrading_a_v2_store_adds_the_idle_columns() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let secret = [13u8; 32];
+
+        // Simulate a store created before the idle columns existed.
+        let legacy = LocalStore::open_with(dir.path(), &secret).expect("open store");
+        legacy
+            .conn
+            .execute("ALTER TABLE pending_worklogs DROP COLUMN idle_seconds", [])
+            .expect("drop idle_seconds");
+        legacy
+            .conn
+            .execute("ALTER TABLE pending_worklogs DROP COLUMN idle_note", [])
+            .expect("drop idle_note");
+        legacy
+            .conn
+            .pragma_update(None, "user_version", 2i64)
+            .expect("mark v2");
+        drop(legacy);
+
+        let upgraded =
+            LocalStore::open_with(dir.path(), &secret).expect("reopen and migrate");
+        let version: i64 = upgraded
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("schema version");
+        assert_eq!(version, super::SCHEMA_VERSION);
+
+        upgraded
+            .enqueue_worklog_with_idle(
+                "client-1",
+                None,
+                None,
+                "2026-12-07T10:00:00Z",
+                "2026-12-07T10:10:00Z",
+                600,
+                None,
+                300,
+                Some("IDLE at 10:02"),
+            )
+            .expect("queue idle entry");
+        let due = upgraded
+            .due_worklogs("2026-12-08T00:00:00Z", 10)
+            .expect("due worklogs");
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].idle_seconds, 300);
+        assert_eq!(due[0].idle_note.as_deref(), Some("IDLE at 10:02"));
     }
 }
