@@ -169,7 +169,7 @@ function clock(totalSeconds: number): string {
 export default function App() {
   const [status, setStatus] = useState<AgentStatus | null>(null);
   const [device, setDevice] = useState<DeviceStatus | null>(null);
-  const [email, setEmail] = useState("owner@acme-labs.com");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [link, setLink] = useState<DeviceLinkSession | null>(null);
@@ -262,6 +262,21 @@ export default function App() {
     };
     void tick();
     const interval = window.setInterval(tick, 1000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const refresh = () =>
+      invoke<SyncStatus>("sync_status")
+        .then((value) => {
+          if (active) setSync(value);
+        })
+        .catch(() => null);
+    const interval = window.setInterval(refresh, 30_000);
     return () => {
       active = false;
       window.clearInterval(interval);
@@ -699,6 +714,7 @@ export default function App() {
         : null;
   const statusMessage = error ?? deviceAlert ?? notice;
   const statusIsError = Boolean(error ?? deviceAlert);
+  const queued = (sync?.pendingWorklogs ?? 0) + (sync?.pendingScreenshots ?? 0);
 
   return (
     <main className="shell">
@@ -715,6 +731,24 @@ export default function App() {
                     ? "Paused · not recording"
                     : "Idle"}
             </span>
+            {sync ? (
+              <span
+                className={`sync-badge${sync.lastError ? " warn" : queued > 0 ? " pending" : " ok"}`}
+                title={
+                  sync.lastError ??
+                  (sync.lastPushAt
+                    ? `Last push ${new Date(sync.lastPushAt).toLocaleTimeString()}`
+                    : "No sync yet")
+                }
+              >
+                <span aria-hidden="true" />
+                {sync.lastError
+                  ? `Sync issue${queued > 0 ? ` · ${queued} queued` : ""}`
+                  : queued > 0
+                    ? `${queued} queued`
+                    : "Synced"}
+              </span>
+            ) : null}
           </div>
           <div className="top-actions">
             {timer?.state === "running" ? (

@@ -631,3 +631,42 @@ input:focus {
   background: transparent;
   text-decoration: underline;
 }
+
+/* Sync state in the fixed header: visible without opening the Sync tab (UX-D-03). */
+.sync-badge {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 9999px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.sync-badge > span {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--text-tertiary);
+}
+
+.sync-badge.ok > span {
+  background: #059669;
+}
+
+.sync-badge.pending > span {
+  background: #f59e0b;
+}
+
+.sync-badge.warn {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.sync-badge.warn > span {
+  background: var(--danger);
+}
