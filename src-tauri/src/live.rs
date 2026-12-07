@@ -162,8 +162,7 @@ fn stop_segments(segments: &[IdleSegmentView]) -> Vec<IdleSegmentPayload> {
         .iter()
         .map(|segment| IdleSegmentPayload {
             started_at: segment.started_at.to_rfc3339(),
-            ended_at: (segment.started_at + Duration::seconds(segment.idle_seconds))
-                .to_rfc3339(),
+            ended_at: (segment.started_at + Duration::seconds(segment.idle_seconds)).to_rfc3339(),
             idle_seconds: segment.idle_seconds,
         })
         .collect()

@@ -904,8 +904,7 @@ mod tests {
             .expect("mark v2");
         drop(legacy);
 
-        let upgraded =
-            LocalStore::open_with(dir.path(), &secret).expect("reopen and migrate");
+        let upgraded = LocalStore::open_with(dir.path(), &secret).expect("reopen and migrate");
         let version: i64 = upgraded
             .conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -962,8 +961,7 @@ mod tests {
             .expect("mark v3");
         drop(legacy);
 
-        let upgraded =
-            LocalStore::open_with(dir.path(), &secret).expect("reopen and migrate");
+        let upgraded = LocalStore::open_with(dir.path(), &secret).expect("reopen and migrate");
         let version: i64 = upgraded
             .conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -989,9 +987,7 @@ mod tests {
                 None,
                 300,
                 Some("IDLE at 10:02"),
-                Some(
-                    r#"[{"started_at":"2026-12-07T10:02:00Z","seconds":300}]"#,
-                ),
+                Some(r#"[{"started_at":"2026-12-07T10:02:00Z","seconds":300}]"#),
             )
             .expect("queue segmented entry");
         let due = upgraded

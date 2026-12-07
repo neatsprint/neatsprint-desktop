@@ -126,11 +126,7 @@ pub fn segments(store: &LocalStore) -> Vec<IdleSegment> {
 }
 
 /// Closed periods plus a qualifying open one, for the running session.
-fn segments_with_open(
-    store: &LocalStore,
-    now: DateTime<Utc>,
-    idle_now: u64,
-) -> Vec<IdleSegment> {
+fn segments_with_open(store: &LocalStore, now: DateTime<Utc>, idle_now: u64) -> Vec<IdleSegment> {
     let mut rows = segments(store);
     if let Some(start) = open_started(store) {
         if idle_now >= threshold_seconds(store) {
@@ -155,11 +151,7 @@ pub fn logged_seconds(store: &LocalStore, now: DateTime<Utc>, idle_now: u64) -> 
 }
 
 /// Per-segment view for the stop dialog and the agent snapshot.
-pub fn segments_now(
-    store: &LocalStore,
-    now: DateTime<Utc>,
-    idle_now: u64,
-) -> Vec<IdleSegmentView> {
+pub fn segments_now(store: &LocalStore, now: DateTime<Utc>, idle_now: u64) -> Vec<IdleSegmentView> {
     segments_with_open(store, now, idle_now)
         .into_iter()
         .map(|segment| IdleSegmentView {
@@ -253,12 +245,7 @@ fn note_from_segments(rows: &[IdleSegment]) -> Option<String> {
 fn note_from(marks: &[DateTime<Utc>]) -> Option<String> {
     let labels: Vec<String> = marks
         .iter()
-        .map(|value| {
-            format!(
-                "IDLE at {}",
-                value.with_timezone(&Local).format("%H:%M")
-            )
-        })
+        .map(|value| format!("IDLE at {}", value.with_timezone(&Local).format("%H:%M")))
         .collect();
     if labels.is_empty() {
         None
@@ -294,9 +281,7 @@ mod tests {
     fn store() -> (tempfile::TempDir, LocalStore) {
         let dir = tempfile::tempdir().expect("temp dir");
         let store = LocalStore::open_with(dir.path(), &SECRET).expect("open store");
-        store
-            .set_sync_state(KEY_THRESHOLD, "1")
-            .expect("threshold");
+        store.set_sync_state(KEY_THRESHOLD, "1").expect("threshold");
         (dir, store)
     }
 
@@ -328,8 +313,7 @@ mod tests {
         crate::timer::start(&store, None).expect("start");
         let start = Utc.with_ymd_and_hms(2026, 12, 7, 10, 0, 0).unwrap();
         tick(&store, start, 120).expect("open");
-        let stopped =
-            finalize_for_stop(&store, start + Duration::seconds(60)).expect("finalize");
+        let stopped = finalize_for_stop(&store, start + Duration::seconds(60)).expect("finalize");
         assert_eq!(stopped.total_seconds, 180);
         assert_eq!(stopped.segments.len(), 1);
         assert_eq!(stopped.segments[0].seconds, 180);

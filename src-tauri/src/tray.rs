@@ -71,10 +71,21 @@ fn menu_snapshot() -> (String, String, bool, bool, String) {
             true,
             true,
         ),
-        None => ("Not tracking".to_string(), "Pause".to_string(), false, false),
+        None => (
+            "Not tracking".to_string(),
+            "Pause".to_string(),
+            false,
+            false,
+        ),
     };
 
-    (status_text, pause_text, pause_enabled, stop_enabled, review_text)
+    (
+        status_text,
+        pause_text,
+        pause_enabled,
+        stop_enabled,
+        review_text,
+    )
 }
 
 fn spawn_updates(
@@ -84,8 +95,7 @@ fn spawn_updates(
     review: MenuItem<tauri::Wry>,
 ) {
     std::thread::spawn(move || loop {
-        let (status_text, pause_text, pause_enabled, stop_enabled, review_text) =
-            menu_snapshot();
+        let (status_text, pause_text, pause_enabled, stop_enabled, review_text) = menu_snapshot();
         let _ = status.set_text(status_text);
         let _ = pause.set_text(pause_text);
         let _ = pause.set_enabled(pause_enabled);
