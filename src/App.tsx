@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -46,6 +47,7 @@ type DbStatus = {
   schemaVersion: number;
   tasks: number;
   pendingWorklogs: number;
+  pendingWorklogSeconds: number;
   pendingScreenshots: number;
   bytes: number;
   encrypted: boolean;
@@ -199,6 +201,11 @@ export default function App() {
   const [telemetry, setTelemetry] = useState<TelemetryStatus | null>(null);
   const [dsnInput, setDsnInput] = useState("");
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [taskQuery, setTaskQuery] = useState("");
+  const [toast, setToast] = useState<string | null>(null);
+  const lastCapture = useRef<string | null>(null);
+  const timerRef = useRef<TimerSnapshot | null>(null);
+  const beginStopRef = useRef<() => void>(() => {});
 
   const load = useCallback(async () => {
     try {
@@ -277,6 +284,64 @@ export default function App() {
         })
         .catch(() => null);
     const interval = window.setInterval(refresh, 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, []);
+
+  useEffect(() => {
+    void invoke<UpdateInfo>("update_check")
+      .then(setUpdateInfo)
+      .catch(() => null);
+  }, []);
+
+  // Keep the tray callbacks fresh without re-subscribing on every timer tick.
+  useEffect(() => {
+    timerRef.current = timer;
+    beginStopRef.current = beginStop;
+  });
+
+  useEffect(() => {
+    const stop = listen("tray-stop", () => {
+      if (timerRef.current && timerRef.current.state !== "idle") {
+        beginStopRef.current();
+      }
+    });
+    const review = listen("tray-review", () => setTab("capture"));
+    return () => {
+      void stop.then((off) => off());
+      void review.then((off) => off());
+    };
+  }, []);
+
+  // A quiet toast when a capture lands (UI_UX_DESIGN.md §8.8), and a fresh status poll.
+  useEffect(() => {
+    let active = true;
+    const poll = () =>
+      invoke<CaptureStatus>("capture_status")
+        .then((value) => {
+          if (!active) return;
+          setCapture(value);
+          if (!value.lastCaptureAt) return;
+          if (lastCapture.current === null) {
+            lastCapture.current = value.lastCaptureAt;
+            return;
+          }
+          if (value.lastCaptureAt !== lastCapture.current) {
+            lastCapture.current = value.lastCaptureAt;
+            setToast(
+              `Screenshot taken · ${new Date(value.lastCaptureAt).toLocaleTimeString([], {
+                hour: "2-digit",
+                minute: "2-digit",
+              })}`,
+            );
+            window.setTimeout(() => setToast(null), 2000);
+          }
+        })
+        .catch(() => null);
+    void poll();
+    const interval = window.setInterval(poll, 10_000);
     return () => {
       active = false;
       window.clearInterval(interval);
@@ -362,6 +427,7 @@ export default function App() {
   }
 
   function beginStop() {
+    if (!timer || timer.state === "idle") return;
     setError(null);
     setStopComment("");
     setMoveOnStop(false);
@@ -701,6 +767,10 @@ export default function App() {
   const trackedTask = timer?.itemId
     ? (tasks.find((task) => task.id === timer.itemId) ?? null)
     : null;
+  const taskTerm = taskQuery.trim().toLowerCase();
+  const filteredTasks = taskTerm
+    ? tasks.filter((task) => `${task.key} ${task.title}`.toLowerCase().includes(taskTerm))
+    : tasks;
   const stopNextStatus = trackedTask ? nextStatusFor(trackedTask.status) : null;
   const stopMove =
     moveOnStop && trackedTask && stopNextStatus
@@ -804,6 +874,15 @@ export default function App() {
           </p>
         ) : null}
 
+        {updateInfo?.available ? (
+          <div className="alert info update-banner" role="status">
+            <span>Version {updateInfo.latest} is ready to install.</span>
+            <button type="button" onClick={() => void installUpdate()} disabled={busy}>
+              Restart to update
+            </button>
+          </div>
+        ) : null}
+
         <section className="card" aria-labelledby="account-heading" hidden={tab !== "account"}>
           <h2 id="account-heading">This device</h2>
           {signedIn ? (
@@ -825,9 +904,6 @@ export default function App() {
                 </div>
               </dl>
               <div className="row">
-                <button type="button" onClick={() => void probe()} disabled={busy}>
-                  Test signed request
-                </button>
                 <button type="button" onClick={() => void signOut()} disabled={busy}>
                   Sign out
                 </button>
@@ -945,33 +1021,46 @@ export default function App() {
           </div>
           {tasks.length > 0 ? (
             <>
-              <ul className="task-list">
-                {(showAllTasks ? tasks : tasks.slice(0, 3)).map((task) => (
-                  <li key={task.id}>
+              <input
+                className="task-search"
+                value={taskQuery}
+                onChange={(event) => setTaskQuery(event.target.value)}
+                placeholder="Search tasks"
+                aria-label="Search tasks"
+              />
+              {filteredTasks.length > 0 ? (
+                <>
+                  <ul className="task-list">
+                    {(showAllTasks ? filteredTasks : filteredTasks.slice(0, 3)).map((task) => (
+                      <li key={task.id}>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedId(task.id)}
+                          aria-pressed={task.id === selectedId}
+                          className={`task-row${task.id === selectedId ? " active" : ""}`}
+                        >
+                          <span className="mono task-key">{task.key}</span>
+                          <span className="task-title">{task.title}</span>
+                          <span className={`task-status status-${task.status.toLowerCase()}`}>
+                            {statusLabel(task.status)}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                  {filteredTasks.length > 3 ? (
                     <button
                       type="button"
-                      onClick={() => setSelectedId(task.id)}
-                      aria-pressed={task.id === selectedId}
-                      className={`task-row${task.id === selectedId ? " active" : ""}`}
+                      className="more-link"
+                      onClick={() => setShowAllTasks((value) => !value)}
                     >
-                      <span className="mono task-key">{task.key}</span>
-                      <span className="task-title">{task.title}</span>
-                      <span className={`task-status status-${task.status.toLowerCase()}`}>
-                        {statusLabel(task.status)}
-                      </span>
+                      {showAllTasks ? "Show less" : `More (${filteredTasks.length - 3})`}
                     </button>
-                  </li>
-                ))}
-              </ul>
-              {tasks.length > 3 ? (
-                <button
-                  type="button"
-                  className="more-link"
-                  onClick={() => setShowAllTasks((value) => !value)}
-                >
-                  {showAllTasks ? "Show less" : `More (${tasks.length - 3})`}
-                </button>
-              ) : null}
+                  ) : null}
+                </>
+              ) : (
+                <p className="muted">No tasks match “{taskQuery.trim()}”.</p>
+              )}
             </>
           ) : (
             <p className="muted">
@@ -1036,6 +1125,29 @@ export default function App() {
           )}
         </section>
 
+        <section className="card" aria-labelledby="today-heading" hidden={tab !== "track"}>
+          <h2 id="today-heading">Today on this device</h2>
+          <dl className="facts">
+            <div>
+              <dt>Current session</dt>
+              <dd>{timer ? clock(timer.elapsedSeconds) : "—"}</dd>
+            </div>
+            <div>
+              <dt>Waiting to sync</dt>
+              <dd>
+                {store
+                  ? `${store.pendingWorklogs} entries · ${clock(store.pendingWorklogSeconds)}`
+                  : "—"}
+              </dd>
+            </div>
+            <div>
+              <dt>Screenshots pending</dt>
+              <dd>{store ? store.pendingScreenshots : "—"}</dd>
+            </div>
+          </dl>
+          <p className="muted">Synced history lives in the web timesheet.</p>
+        </section>
+
         <section className="card" aria-labelledby="capture-heading" hidden={tab !== "capture"}>
           <div className="card-head">
             <h2 id="capture-heading">Screenshots</h2>
@@ -1095,9 +1207,19 @@ export default function App() {
         <section className="card" aria-labelledby="review-heading" hidden={tab !== "capture"}>
           <div className="card-head">
             <h2 id="review-heading">Review pending screenshots</h2>
-            <button type="button" onClick={() => void syncPolicy()} disabled={busy}>
-              Sync window
-            </button>
+            <div className="card-head-actions">
+              <button
+                type="button"
+                onClick={() => void syncNow()}
+                disabled={busy || captures.length === 0}
+                title="Upload the pending screenshots now instead of waiting for the review window."
+              >
+                Share now
+              </button>
+              <button type="button" onClick={() => void syncPolicy()} disabled={busy}>
+                Sync window
+              </button>
+            </div>
           </div>
           {captures.length > 0 ? (
             <div className="capture-grid">
@@ -1202,14 +1324,19 @@ export default function App() {
         <section className="card" aria-labelledby="diagnostics-heading" hidden={tab !== "about"}>
           <div className="card-head">
             <h2 id="diagnostics-heading">Diagnostics</h2>
-            <button
-              type="button"
-              onClick={() => {
-                void navigator.clipboard?.writeText(diagnostics).catch(() => null);
-              }}
-            >
-              Copy
-            </button>
+            <div className="card-head-actions">
+              <button type="button" onClick={() => void probe()} disabled={busy}>
+                Test request
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(diagnostics).catch(() => null);
+                }}
+              >
+                Copy
+              </button>
+            </div>
           </div>
           <pre className="log-tail">{diagnostics || "Collecting diagnostics…"}</pre>
           <p className="muted">
@@ -1339,6 +1466,12 @@ export default function App() {
           </p>
         </section>
       </div>
+
+      {toast ? (
+        <div className="toast" role="status">
+          {toast}
+        </div>
+      ) : null}
 
       <footer className="status-bar">
         <span

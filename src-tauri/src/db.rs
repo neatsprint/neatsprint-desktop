@@ -53,6 +53,7 @@ pub struct StoreStatus {
     pub schema_version: i64,
     pub tasks: i64,
     pub pending_worklogs: i64,
+    pub pending_worklog_seconds: i64,
     pub pending_screenshots: i64,
     pub bytes: u64,
     pub encrypted: bool,
@@ -613,12 +614,18 @@ impl LocalStore {
             .conn
             .pragma_query_value(None, "user_version", |row| row.get(0))?;
         let bytes = fs::metadata(&self.path).map(|meta| meta.len()).unwrap_or(0);
+        let pending_worklog_seconds: i64 = self.conn.query_row(
+            "SELECT COALESCE(SUM(duration_seconds), 0) FROM pending_worklogs",
+            [],
+            |row| row.get(0),
+        )?;
 
         Ok(StoreStatus {
             path: self.path.display().to_string(),
             schema_version,
             tasks: count("local_tasks")?,
             pending_worklogs: count("pending_worklogs")?,
+            pending_worklog_seconds,
             pending_screenshots: count("pending_screenshots")?,
             bytes,
             encrypted: plain_open_fails(&self.path),
