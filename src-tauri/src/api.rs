@@ -78,8 +78,17 @@ pub struct SyncEntry {
     pub duration_seconds: i64,
     pub idle_seconds: i64,
     pub idle_note: Option<String>,
+    pub idle_segments: Vec<IdleSegmentPayload>,
     pub source: String,
     pub comment: Option<String>,
+}
+
+/// One idle period in the payload shape shared by `/work/stop` and `/work/sync`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IdleSegmentPayload {
+    pub started_at: String,
+    pub ended_at: String,
+    pub idle_seconds: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -541,7 +550,7 @@ impl ApiClient {
         match self.signed_post("/work/start", body.clone()).await {
             Ok(value) => Ok(Self::id_from(&value)),
             Err(DeviceError::Api(ref message)) if message.starts_with("session_exists") => {
-                let _ = self.stop_work(None, None, None, 0, None).await;
+                let _ = self.stop_work(None, None, None, 0, None, &[]).await;
                 let value = self.signed_post("/work/start", body).await?;
                 Ok(Self::id_from(&value))
             }
@@ -551,6 +560,7 @@ impl ApiClient {
 
     /// Stop the server session. Returns `false` when the server had no active session,
     /// so the caller knows the queued worklog still needs `/work/sync`.
+    #[allow(clippy::too_many_arguments)]
     pub async fn stop_work(
         &self,
         elapsed_seconds: Option<i64>,
@@ -558,6 +568,7 @@ impl ApiClient {
         comment: Option<&str>,
         idle_seconds: i64,
         idle_note: Option<&str>,
+        idle_segments: &[IdleSegmentPayload],
     ) -> Result<bool, DeviceError> {
         let body = json!({
             "elapsed_seconds": elapsed_seconds,
@@ -565,6 +576,7 @@ impl ApiClient {
             "comment": comment,
             "idle_seconds": idle_seconds,
             "idle_note": idle_note,
+            "idle_segments": idle_segments,
         })
         .to_string()
         .into_bytes();

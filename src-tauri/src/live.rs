@@ -4,11 +4,12 @@
 //! opens a work + monitoring session so the web shows the running timer, and it uploads
 //! captures (decrypted in memory) to the server, which KMS-encrypts them.
 
-use chrono::Utc;
+use chrono::{Duration, Utc};
 use serde_json::json;
 
-use crate::api::ApiClient;
+use crate::api::{ApiClient, IdleSegmentPayload};
 use crate::db::{DbError, LocalStore};
+use crate::idle::IdleSegmentView;
 use crate::timer::TimerSnapshot;
 
 const K_WORK: &str = "timer.work_session";
@@ -104,7 +105,7 @@ async fn publish_start(item_id: Option<&str>) -> Result<(), String> {
         .ok_or_else(|| "device is not registered".to_string())?;
 
     // Clear any stale server session left by a crash before opening a new one.
-    let _ = client.stop_work(None, None, None, 0, None).await;
+    let _ = client.stop_work(None, None, None, 0, None, &[]).await;
     if let Some(previous) = crate::db::with_store(|store| Ok(get(store, K_MONITOR)))
         .ok()
         .flatten()
@@ -155,6 +156,19 @@ fn has_session() -> bool {
     crate::db::with_store(|store| Ok(get(store, K_WORK).is_some())).unwrap_or(false)
 }
 
+/// Convert the snapshot's idle periods into the payload shape the worklog expects.
+fn stop_segments(segments: &[IdleSegmentView]) -> Vec<IdleSegmentPayload> {
+    segments
+        .iter()
+        .map(|segment| IdleSegmentPayload {
+            started_at: segment.started_at.to_rfc3339(),
+            ended_at: (segment.started_at + Duration::seconds(segment.idle_seconds))
+                .to_rfc3339(),
+            idle_seconds: segment.idle_seconds,
+        })
+        .collect()
+}
+
 /// Trim the optional stop comment and keep it inside the server's 2000-character limit.
 fn stop_comment(comment: Option<&str>) -> Option<String> {
     comment
@@ -169,6 +183,7 @@ pub async fn stop_timer(comment: Option<&str>) -> Result<TimerSnapshot, String> 
         .map_err(|e| e.to_string())?;
     if let (Some(client_id), Some(seconds)) = (snapshot.client_id.clone(), snapshot.stopped_seconds)
     {
+        let segments = stop_segments(&snapshot.idle_segments);
         let client = ApiClient::from_env();
         match client
             .stop_work(
@@ -177,6 +192,7 @@ pub async fn stop_timer(comment: Option<&str>) -> Result<TimerSnapshot, String> 
                 comment.as_deref(),
                 snapshot.idle_logged_seconds,
                 snapshot.idle_note.as_deref(),
+                &segments,
             )
             .await
         {
@@ -227,6 +243,7 @@ pub async fn stop_timer(comment: Option<&str>) -> Result<TimerSnapshot, String> 
                     "comment": comment,
                     "idle_seconds": snapshot.idle_logged_seconds,
                     "idle_note": snapshot.idle_note,
+                    "idle_segments": segments,
                 })
                 .to_string();
                 let _ =
@@ -261,6 +278,8 @@ pub async fn retry_pending_stop(client: &ApiClient) {
     let comment = value["comment"].as_str().filter(|text| !text.is_empty());
     let idle_seconds = value["idle_seconds"].as_i64().unwrap_or(0);
     let idle_note = value["idle_note"].as_str().filter(|text| !text.is_empty());
+    let idle_segments: Vec<IdleSegmentPayload> =
+        serde_json::from_value(value["idle_segments"].clone()).unwrap_or_default();
     match client
         .stop_work(
             Some(seconds),
@@ -268,6 +287,7 @@ pub async fn retry_pending_stop(client: &ApiClient) {
             comment,
             idle_seconds,
             idle_note,
+            &idle_segments,
         )
         .await
     {

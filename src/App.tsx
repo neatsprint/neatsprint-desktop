@@ -59,6 +59,7 @@ type TimerSnapshot = {
   idleSeconds: number;
   idleLoggedSeconds: number;
   idleNote: string | null;
+  idleSegments: { startedAt: string; idleSeconds: number }[];
   itemId: string | null;
   queuedWorklogs: number;
 };
@@ -168,6 +169,14 @@ function clock(totalSeconds: number): string {
   return hours > 0
     ? `${hours}:${pad(minutes)}:${pad(seconds % 60)}`
     : `${pad(minutes)}:${pad(seconds % 60)}`;
+}
+
+function idleStart(startedAt: string): string {
+  return new Date(startedAt).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
 }
 
 export default function App() {
@@ -1577,6 +1586,15 @@ export default function App() {
                 ? ` · ${clock(timer.idleLoggedSeconds)} idle logged separately`
                 : ""}
             </p>
+            {timer && timer.idleSegments.length > 0 ? (
+              <ul className="idle-segments">
+                {timer.idleSegments.map((segment, index) => (
+                  <li key={`${segment.startedAt}-${index}`}>
+                    {clock(segment.idleSeconds)} idle · IDLE at {idleStart(segment.startedAt)}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
             <label>
               What did you work on? (optional)
               <textarea

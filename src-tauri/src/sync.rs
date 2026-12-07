@@ -8,7 +8,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 use std::time::Duration as StdDuration;
 
-use crate::api::{ApiClient, SyncEntry};
+use crate::api::{ApiClient, IdleSegmentPayload, SyncEntry};
 use crate::db::{DbError, LocalStore, PendingWorklog};
 
 pub const SYNC_BATCH_SIZE: usize = 50;
@@ -72,6 +72,19 @@ pub fn status(store: &LocalStore) -> Result<SyncStatus, DbError> {
 
 fn entry_from(row: &PendingWorklog) -> SyncEntry {
     let clean = |value: &Option<String>| value.clone().filter(|text| !text.is_empty());
+    // Legacy rows have no segments column value and fall back to totals only.
+    let idle_segments = row
+        .segments
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Vec<crate::idle::StopSegment>>(raw).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|segment| IdleSegmentPayload {
+            started_at: segment.started_at.to_rfc3339(),
+            ended_at: segment.ended_at.to_rfc3339(),
+            idle_seconds: segment.seconds,
+        })
+        .collect();
     SyncEntry {
         client_id: row.client_id.clone(),
         item_id: clean(&row.item_id),
@@ -81,6 +94,7 @@ fn entry_from(row: &PendingWorklog) -> SyncEntry {
         duration_seconds: row.duration_seconds,
         idle_seconds: row.idle_seconds,
         idle_note: clean(&row.idle_note),
+        idle_segments,
         source: "TIMER".to_string(),
         comment: row.comment.clone(),
     }

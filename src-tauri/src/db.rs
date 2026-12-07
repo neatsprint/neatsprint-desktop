@@ -22,8 +22,9 @@ use serde::{Deserialize, Serialize};
 use crate::device::KEYCHAIN_SERVICE;
 
 // v2 added pending_screenshots.session_id; v3 added the idle columns on
-// pending_worklogs (ADR-022). Existing stores only migrate when this is bumped.
-pub const SCHEMA_VERSION: i64 = 3;
+// pending_worklogs (ADR-022); v4 stores the per-segment idle list (ADR-025).
+// Existing stores only migrate when this is bumped.
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// Sync-state key holding the signed-in account's email, shown in the agent UI.
 pub const ACCOUNT_EMAIL: &str = "account.email";
@@ -84,6 +85,8 @@ pub struct PendingWorklog {
     pub duration_seconds: i64,
     pub idle_seconds: i64,
     pub idle_note: Option<String>,
+    /// JSON array of `{started_at, seconds}` for this entry; NULL on legacy rows.
+    pub segments: Option<String>,
     pub comment: Option<String>,
     pub attempts: i64,
 }
@@ -227,6 +230,7 @@ fn apply_schema(conn: &Connection) -> Result<(), DbError> {
             duration_seconds INTEGER NOT NULL,
             idle_seconds INTEGER NOT NULL DEFAULT 0,
             idle_note TEXT,
+            segments TEXT,
             comment TEXT,
             created_at TEXT NOT NULL,
             attempts INTEGER NOT NULL DEFAULT 0,
@@ -283,6 +287,10 @@ fn apply_schema(conn: &Connection) -> Result<(), DbError> {
     }
     if !worklog_columns.iter().any(|name| name == "idle_note") {
         conn.execute("ALTER TABLE pending_worklogs ADD COLUMN idle_note TEXT", [])?;
+    }
+    // v4: per-segment idle so each period can be reviewed on its own (ADR-025).
+    if !worklog_columns.iter().any(|name| name == "segments") {
+        conn.execute("ALTER TABLE pending_worklogs ADD COLUMN segments TEXT", [])?;
     }
     Ok(())
 }
@@ -374,10 +382,12 @@ impl LocalStore {
             comment,
             0,
             None,
+            None,
         )
     }
 
-    /// Queue a stopped timer including the idle total and the `IDLE at` marker.
+    /// Queue a stopped timer including the idle total, the `IDLE at` marker and the
+    /// per-segment list (JSON) used by ADR-025 review.
     #[allow(clippy::too_many_arguments)]
     pub fn enqueue_worklog_with_idle(
         &self,
@@ -390,12 +400,13 @@ impl LocalStore {
         comment: Option<&str>,
         idle_seconds: i64,
         idle_note: Option<&str>,
+        segments: Option<&str>,
     ) -> Result<(), DbError> {
         self.conn.execute(
             "INSERT OR REPLACE INTO pending_worklogs
                 (client_id, item_id, sprint_id, started_at, ended_at, duration_seconds,
-                 idle_seconds, idle_note, comment, created_at, attempts)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, datetime('now'), 0)",
+                 idle_seconds, idle_note, segments, comment, created_at, attempts)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, datetime('now'), 0)",
             (
                 client_id,
                 item_id,
@@ -405,6 +416,7 @@ impl LocalStore {
                 duration_seconds,
                 idle_seconds,
                 idle_note,
+                segments,
                 comment,
             ),
         )?;
@@ -415,7 +427,7 @@ impl LocalStore {
     pub fn due_worklogs(&self, now: &str, limit: usize) -> Result<Vec<PendingWorklog>, DbError> {
         let mut statement = self.conn.prepare(
             "SELECT client_id, item_id, sprint_id, started_at, ended_at,
-                    duration_seconds, idle_seconds, idle_note, comment, attempts
+                    duration_seconds, idle_seconds, idle_note, segments, comment, attempts
              FROM pending_worklogs
              WHERE next_attempt_at IS NULL OR next_attempt_at <= ?1
              ORDER BY created_at
@@ -431,8 +443,9 @@ impl LocalStore {
                 duration_seconds: row.get(5)?,
                 idle_seconds: row.get(6)?,
                 idle_note: row.get(7)?,
-                comment: row.get(8)?,
-                attempts: row.get(9)?,
+                segments: row.get(8)?,
+                comment: row.get(9)?,
+                attempts: row.get(10)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
@@ -910,6 +923,7 @@ mod tests {
                 None,
                 300,
                 Some("IDLE at 10:02"),
+                None,
             )
             .expect("queue idle entry");
         let due = upgraded
@@ -918,5 +932,78 @@ mod tests {
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].idle_seconds, 300);
         assert_eq!(due[0].idle_note.as_deref(), Some("IDLE at 10:02"));
+    }
+
+    #[test]
+    fn upgrading_a_v3_store_keeps_legacy_rows_and_adds_segments() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let secret = [17u8; 32];
+
+        // Simulate a v3 store: queued rows carry totals only, no segments column.
+        let legacy = LocalStore::open_with(dir.path(), &secret).expect("open store");
+        legacy
+            .conn
+            .execute("ALTER TABLE pending_worklogs DROP COLUMN segments", [])
+            .expect("drop segments");
+        legacy
+            .conn
+            .execute(
+                "INSERT INTO pending_worklogs
+                    (client_id, started_at, ended_at, duration_seconds, idle_seconds,
+                     idle_note, created_at, attempts)
+                 VALUES ('legacy-1', '2026-12-07T09:00:00Z', '2026-12-07T09:10:00Z',
+                         600, 240, 'IDLE at 09:02', datetime('now'), 0)",
+                [],
+            )
+            .expect("seed legacy row");
+        legacy
+            .conn
+            .pragma_update(None, "user_version", 3i64)
+            .expect("mark v3");
+        drop(legacy);
+
+        let upgraded =
+            LocalStore::open_with(dir.path(), &secret).expect("reopen and migrate");
+        let version: i64 = upgraded
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("schema version");
+        assert_eq!(version, super::SCHEMA_VERSION);
+        assert_eq!(version, 4);
+
+        let due = upgraded
+            .due_worklogs("2026-12-08T00:00:00Z", 10)
+            .expect("due worklogs");
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].idle_seconds, 240);
+        assert!(due[0].segments.is_none(), "legacy rows keep totals only");
+
+        upgraded
+            .enqueue_worklog_with_idle(
+                "client-2",
+                None,
+                None,
+                "2026-12-07T10:00:00Z",
+                "2026-12-07T10:10:00Z",
+                600,
+                None,
+                300,
+                Some("IDLE at 10:02"),
+                Some(
+                    r#"[{"started_at":"2026-12-07T10:02:00Z","seconds":300}]"#,
+                ),
+            )
+            .expect("queue segmented entry");
+        let due = upgraded
+            .due_worklogs("2026-12-08T00:00:00Z", 10)
+            .expect("due worklogs");
+        let seeded = due
+            .iter()
+            .find(|row| row.client_id == "client-2")
+            .expect("new row");
+        assert_eq!(
+            seeded.segments.as_deref(),
+            Some(r#"[{"started_at":"2026-12-07T10:02:00Z","seconds":300}]"#)
+        );
     }
 }
