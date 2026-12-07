@@ -49,6 +49,7 @@ pub fn run() {
             tray::install(app.handle())?;
             tray::hide_on_close(app.handle());
             paused_indicator::spawn(app.handle().clone());
+            idle::spawn_watcher();
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

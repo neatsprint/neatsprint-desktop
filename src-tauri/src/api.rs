@@ -76,6 +76,8 @@ pub struct SyncEntry {
     pub started_at: String,
     pub ended_at: String,
     pub duration_seconds: i64,
+    pub idle_seconds: i64,
+    pub idle_note: Option<String>,
     pub source: String,
     pub comment: Option<String>,
 }
@@ -373,6 +375,21 @@ impl ApiClient {
         Ok(policy.privacy_window_hours)
     }
 
+    /// The tenant's idle threshold (ADR-022), defaulting to five minutes.
+    pub async fn fetch_idle_threshold(&self) -> Result<i64, DeviceError> {
+        #[derive(Deserialize)]
+        struct Policy {
+            #[serde(default = "default_idle_threshold")]
+            idle_threshold_minutes: i64,
+        }
+        fn default_idle_threshold() -> i64 {
+            5
+        }
+        let policy: Policy = serde_json::from_value(self.signed_get("/work/policy").await?)
+            .map_err(|error| DeviceError::Api(format!("unexpected time policy: {error}")))?;
+        Ok(policy.idle_threshold_minutes.clamp(1, 60))
+    }
+
     /// Every task assigned to the signed-in user, across projects.
     pub async fn fetch_my_tasks(&self) -> Result<Vec<CachedTask>, DeviceError> {
         #[derive(Deserialize)]
@@ -524,7 +541,7 @@ impl ApiClient {
         match self.signed_post("/work/start", body.clone()).await {
             Ok(value) => Ok(Self::id_from(&value)),
             Err(DeviceError::Api(ref message)) if message.starts_with("session_exists") => {
-                let _ = self.stop_work(None, None, None).await;
+                let _ = self.stop_work(None, None, None, 0, None).await;
                 let value = self.signed_post("/work/start", body).await?;
                 Ok(Self::id_from(&value))
             }
@@ -539,11 +556,15 @@ impl ApiClient {
         elapsed_seconds: Option<i64>,
         client_id: Option<&str>,
         comment: Option<&str>,
+        idle_seconds: i64,
+        idle_note: Option<&str>,
     ) -> Result<bool, DeviceError> {
         let body = json!({
             "elapsed_seconds": elapsed_seconds,
             "client_id": client_id,
             "comment": comment,
+            "idle_seconds": idle_seconds,
+            "idle_note": idle_note,
         })
         .to_string()
         .into_bytes();

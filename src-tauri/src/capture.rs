@@ -28,7 +28,6 @@ const KEY_MAX: &str = "capture.max_seconds";
 const KEY_MONITORS: &str = "capture.monitor_ids";
 const KEY_NEXT_AT: &str = "capture.next_at";
 const KEY_LAST_AT: &str = "capture.last_at";
-const IDLE_SKIP_SECONDS: u64 = 300;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CaptureError {
@@ -518,7 +517,7 @@ pub fn spawn_worker() {
                 {
                     return Ok(());
                 }
-                if crate::idle::idle_seconds() > IDLE_SKIP_SECONDS {
+                if crate::idle::idle_seconds() > crate::idle::threshold_seconds(store) {
                     return Ok(());
                 }
 

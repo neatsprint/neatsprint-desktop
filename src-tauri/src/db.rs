@@ -80,6 +80,8 @@ pub struct PendingWorklog {
     pub started_at: String,
     pub ended_at: String,
     pub duration_seconds: i64,
+    pub idle_seconds: i64,
+    pub idle_note: Option<String>,
     pub comment: Option<String>,
     pub attempts: i64,
 }
@@ -263,6 +265,21 @@ fn apply_schema(conn: &Connection) -> Result<(), DbError> {
             [],
         )?;
     }
+    // v3: queued entries remember their idle totals (ADR-022).
+    let worklog_columns: Vec<String> = {
+        let mut statement = conn.prepare("PRAGMA table_info(pending_worklogs)")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+        rows.filter_map(Result::ok).collect()
+    };
+    if !worklog_columns.iter().any(|name| name == "idle_seconds") {
+        conn.execute(
+            "ALTER TABLE pending_worklogs ADD COLUMN idle_seconds INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !worklog_columns.iter().any(|name| name == "idle_note") {
+        conn.execute("ALTER TABLE pending_worklogs ADD COLUMN idle_note TEXT", [])?;
+    }
     Ok(())
 }
 
@@ -343,11 +360,38 @@ impl LocalStore {
         duration_seconds: i64,
         comment: Option<&str>,
     ) -> Result<(), DbError> {
+        self.enqueue_worklog_with_idle(
+            client_id,
+            item_id,
+            sprint_id,
+            started_at,
+            ended_at,
+            duration_seconds,
+            comment,
+            0,
+            None,
+        )
+    }
+
+    /// Queue a stopped timer including the idle total and the `IDLE at` marker.
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_worklog_with_idle(
+        &self,
+        client_id: &str,
+        item_id: Option<&str>,
+        sprint_id: Option<&str>,
+        started_at: &str,
+        ended_at: &str,
+        duration_seconds: i64,
+        comment: Option<&str>,
+        idle_seconds: i64,
+        idle_note: Option<&str>,
+    ) -> Result<(), DbError> {
         self.conn.execute(
             "INSERT OR REPLACE INTO pending_worklogs
                 (client_id, item_id, sprint_id, started_at, ended_at, duration_seconds,
-                 comment, created_at, attempts)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, datetime('now'), 0)",
+                 idle_seconds, idle_note, comment, created_at, attempts)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, datetime('now'), 0)",
             (
                 client_id,
                 item_id,
@@ -355,6 +399,8 @@ impl LocalStore {
                 started_at,
                 ended_at,
                 duration_seconds,
+                idle_seconds,
+                idle_note,
                 comment,
             ),
         )?;
@@ -365,7 +411,7 @@ impl LocalStore {
     pub fn due_worklogs(&self, now: &str, limit: usize) -> Result<Vec<PendingWorklog>, DbError> {
         let mut statement = self.conn.prepare(
             "SELECT client_id, item_id, sprint_id, started_at, ended_at,
-                    duration_seconds, comment, attempts
+                    duration_seconds, idle_seconds, idle_note, comment, attempts
              FROM pending_worklogs
              WHERE next_attempt_at IS NULL OR next_attempt_at <= ?1
              ORDER BY created_at
@@ -379,8 +425,10 @@ impl LocalStore {
                 started_at: row.get(3)?,
                 ended_at: row.get(4)?,
                 duration_seconds: row.get(5)?,
-                comment: row.get(6)?,
-                attempts: row.get(7)?,
+                idle_seconds: row.get(6)?,
+                idle_note: row.get(7)?,
+                comment: row.get(8)?,
+                attempts: row.get(9)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)

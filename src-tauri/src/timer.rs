@@ -55,6 +55,8 @@ pub struct TimerSnapshot {
     pub state: TimerState,
     pub elapsed_seconds: i64,
     pub idle_seconds: u64,
+    pub idle_logged_seconds: i64,
+    pub idle_note: Option<String>,
     pub item_id: Option<String>,
     pub queued_worklogs: i64,
     pub client_id: Option<String>,
@@ -137,10 +139,13 @@ fn elapsed_ms(state: &Persisted, now: DateTime<Utc>) -> i64 {
 }
 
 fn snapshot(state: &Persisted, store: &LocalStore, now: DateTime<Utc>) -> TimerSnapshot {
+    let os_idle = crate::idle::idle_seconds();
     TimerSnapshot {
         state: state.state,
         elapsed_seconds: elapsed_ms(state, now) / 1000,
-        idle_seconds: crate::idle::idle_seconds(),
+        idle_seconds: os_idle,
+        idle_logged_seconds: crate::idle::logged_seconds(store, now, os_idle),
+        idle_note: crate::idle::note_now(store, now, os_idle),
         item_id: state.item_id.clone(),
         queued_worklogs: store.pending_worklogs().unwrap_or(0),
         client_id: None,
@@ -262,7 +267,8 @@ fn stop_at(
         let seconds = (elapsed / 1000).max(1);
         let started = now - Duration::milliseconds(elapsed.max(1000));
         let client_id = Uuid::new_v4().to_string();
-        store.enqueue_worklog(
+        let (idle_seconds, idle_note) = crate::idle::finalize_for_stop(store, now)?;
+        store.enqueue_worklog_with_idle(
             &client_id,
             state.item_id.as_deref(),
             None,
@@ -270,12 +276,16 @@ fn stop_at(
             &now.to_rfc3339(),
             seconds,
             comment,
+            idle_seconds.min(seconds),
+            idle_note.as_deref(),
         )?;
         state = Persisted::default();
         save(store, &state)?;
         let mut stopped = snapshot(&state, store, now);
         stopped.client_id = Some(client_id);
         stopped.stopped_seconds = Some(seconds);
+        stopped.idle_logged_seconds = idle_seconds.min(seconds);
+        stopped.idle_note = idle_note;
         return Ok(stopped);
     }
     Ok(snapshot(&state, store, now))

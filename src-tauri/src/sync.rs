@@ -79,6 +79,8 @@ fn entry_from(row: &PendingWorklog) -> SyncEntry {
         started_at: row.started_at.clone(),
         ended_at: row.ended_at.clone(),
         duration_seconds: row.duration_seconds,
+        idle_seconds: row.idle_seconds,
+        idle_note: clean(&row.idle_note),
         source: "TIMER".to_string(),
         comment: row.comment.clone(),
     }

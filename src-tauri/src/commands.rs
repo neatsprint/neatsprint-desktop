@@ -199,6 +199,12 @@ pub fn capture_delete(id: String) -> Result<usize, String> {
 pub async fn sync_policy() -> Result<u64, String> {
     let client = ApiClient::from_env();
     let hours = client.fetch_privacy_window().await.map_err(message)?;
+    let idle = client
+        .fetch_idle_threshold()
+        .await
+        .unwrap_or(crate::idle::DEFAULT_THRESHOLD_MINUTES);
+    db::with_store(|store| store.set_sync_state(crate::idle::KEY_THRESHOLD, &idle.to_string()))
+        .map_err(|error| error.to_string())?;
     db::with_store(|store| {
         crate::review::set_window_hours(store, hours)
             .map_err(|error| crate::db::DbError::Key(error.to_string()))

@@ -57,6 +57,8 @@ type TimerSnapshot = {
   state: "idle" | "running" | "paused";
   elapsedSeconds: number;
   idleSeconds: number;
+  idleLoggedSeconds: number;
+  idleNote: string | null;
   itemId: string | null;
   queuedWorklogs: number;
 };
@@ -301,6 +303,12 @@ export default function App() {
       .then(setUpdateInfo)
       .catch(() => null);
   }, []);
+
+  // Refresh the privacy window and the idle threshold whenever a device signs in.
+  useEffect(() => {
+    if (!device?.signedIn) return;
+    void invoke<number>("sync_policy").catch(() => null);
+  }, [device?.signedIn]);
 
   // Keep the tray callbacks fresh without re-subscribing on every timer tick.
   useEffect(() => {
@@ -1565,6 +1573,9 @@ export default function App() {
             <p className="muted">
               {clock(timer?.elapsedSeconds ?? 0)} on{" "}
               {trackedTask ? `${trackedTask.key} · ${trackedTask.title}` : "no task"}
+              {timer && timer.idleLoggedSeconds > 0
+                ? ` · ${clock(timer.idleLoggedSeconds)} idle logged separately`
+                : ""}
             </p>
             <label>
               What did you work on? (optional)

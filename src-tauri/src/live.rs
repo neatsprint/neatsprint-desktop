@@ -104,7 +104,7 @@ async fn publish_start(item_id: Option<&str>) -> Result<(), String> {
         .ok_or_else(|| "device is not registered".to_string())?;
 
     // Clear any stale server session left by a crash before opening a new one.
-    let _ = client.stop_work(None, None, None).await;
+    let _ = client.stop_work(None, None, None, 0, None).await;
     if let Some(previous) = crate::db::with_store(|store| Ok(get(store, K_MONITOR)))
         .ok()
         .flatten()
@@ -171,7 +171,13 @@ pub async fn stop_timer(comment: Option<&str>) -> Result<TimerSnapshot, String> 
     {
         let client = ApiClient::from_env();
         match client
-            .stop_work(Some(seconds), Some(&client_id), comment.as_deref())
+            .stop_work(
+                Some(seconds),
+                Some(&client_id),
+                comment.as_deref(),
+                snapshot.idle_logged_seconds,
+                snapshot.idle_note.as_deref(),
+            )
             .await
         {
             Ok(true) => {
@@ -219,6 +225,8 @@ pub async fn stop_timer(comment: Option<&str>) -> Result<TimerSnapshot, String> 
                     "client_id": client_id,
                     "elapsed_seconds": seconds,
                     "comment": comment,
+                    "idle_seconds": snapshot.idle_logged_seconds,
+                    "idle_note": snapshot.idle_note,
                 })
                 .to_string();
                 let _ =
@@ -251,8 +259,16 @@ pub async fn retry_pending_stop(client: &ApiClient) {
     }
     let seconds = value["elapsed_seconds"].as_i64().unwrap_or(0);
     let comment = value["comment"].as_str().filter(|text| !text.is_empty());
+    let idle_seconds = value["idle_seconds"].as_i64().unwrap_or(0);
+    let idle_note = value["idle_note"].as_str().filter(|text| !text.is_empty());
     match client
-        .stop_work(Some(seconds), Some(&client_id), comment)
+        .stop_work(
+            Some(seconds),
+            Some(&client_id),
+            comment,
+            idle_seconds,
+            idle_note,
+        )
         .await
     {
         Ok(true) => {
