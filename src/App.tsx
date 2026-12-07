@@ -181,6 +181,12 @@ export default function App() {
   const [tab, setTab] = useState<Tab>("account");
   const [showAllTasks, setShowAllTasks] = useState(false);
   const [stopOpen, setStopOpen] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<{
+    title: string;
+    body: string;
+    label: string;
+    run: () => void;
+  } | null>(null);
   const [stopComment, setStopComment] = useState("");
   const [moveOnStop, setMoveOnStop] = useState(false);
   const [startConfirm, setStartConfirm] = useState<CachedTask | null>(null);
@@ -482,8 +488,16 @@ export default function App() {
     }
   }
 
-  async function deleteCapture(id: string) {
-    if (!window.confirm("Delete this screenshot permanently?")) return;
+  function requestDeleteCapture(id: string) {
+    setConfirmAction({
+      title: "Delete this screenshot?",
+      body: "It cannot be recovered. Your manager will only see that it was deleted, never the image.",
+      label: "Delete permanently",
+      run: () => void performDeleteCapture(id),
+    });
+  }
+
+  async function performDeleteCapture(id: string) {
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -577,8 +591,16 @@ export default function App() {
     }
   }
 
-  async function installUpdate() {
-    if (!window.confirm("Install the update and restart the agent?")) return;
+  function requestInstallUpdate() {
+    setConfirmAction({
+      title: "Install the update and restart?",
+      body: "The agent closes and reopens on the new signed version. Queued work is kept.",
+      label: "Install and restart",
+      run: () => void performInstallUpdate(),
+    });
+  }
+
+  async function performInstallUpdate() {
     setBusy(true);
     try {
       await invoke("update_install");
@@ -877,7 +899,7 @@ export default function App() {
         {updateInfo?.available ? (
           <div className="alert info update-banner" role="status">
             <span>Version {updateInfo.latest} is ready to install.</span>
-            <button type="button" onClick={() => void installUpdate()} disabled={busy}>
+            <button type="button" onClick={requestInstallUpdate} disabled={busy}>
               Restart to update
             </button>
           </div>
@@ -1241,7 +1263,7 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => void deleteCapture(item.id)}
+                      onClick={() => requestDeleteCapture(item.id)}
                       disabled={busy}
                     >
                       Delete
@@ -1413,7 +1435,7 @@ export default function App() {
                   <button
                     type="button"
                     className="primary"
-                    onClick={() => void installUpdate()}
+                    onClick={requestInstallUpdate}
                     disabled={busy}
                   >
                     Install and restart
@@ -1490,6 +1512,45 @@ export default function App() {
           Hide to tray
         </button>
       </footer>
+
+      {confirmAction ? (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onClick={() => {
+            if (!busy) setConfirmAction(null);
+          }}
+        >
+          <div
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="confirm-heading"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h2 id="confirm-heading">{confirmAction.title}</h2>
+            <p className="muted">{confirmAction.body}</p>
+            <div className="row">
+              <button
+                type="button"
+                className="primary"
+                autoFocus
+                disabled={busy}
+                onClick={() => {
+                  const { run } = confirmAction;
+                  setConfirmAction(null);
+                  run();
+                }}
+              >
+                {confirmAction.label}
+              </button>
+              <button type="button" onClick={() => setConfirmAction(null)} disabled={busy}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {stopOpen ? (
         <div className="modal-backdrop" role="presentation" onClick={cancelStop}>
