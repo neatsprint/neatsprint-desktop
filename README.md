@@ -112,7 +112,7 @@ npx tauri build
 - Review tray with countdown, preview, permanent delete.
 - Offline sync with exponential backoff and no duplicates (UUIDv7 idempotency).
 - Device registration and signed requests (ADR-010).
-- Remote suspend/revoke/wipe commands.
+- Remote suspend/revoke/wipe commands, and `STOP_TIMER` from the phone (P2-T11) which stops the live timer with its idle segments intact.
 - Readable local transparency log.
 
 ## Out of scope

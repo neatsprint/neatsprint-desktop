@@ -3,6 +3,9 @@
 //! Monitoring queues signed SUSPEND / REVOKE / WIPE commands. The agent polls, applies
 //! them locally and acknowledges. Revoke and wipe destroy the device identity so the
 //! machine cannot keep using the old registration.
+//!
+//! `STOP_TIMER` (P2-T11) comes from the phone: it stops the live timer exactly like the Stop
+//! button, so the time entry keeps its idle segments and client id, then acknowledges.
 
 use std::fs;
 
@@ -103,6 +106,28 @@ pub async fn poll(client: &ApiClient) -> Result<usize, String> {
         .map_err(|error| error.to_string())?;
     let mut applied = 0;
     for command in &commands {
+        if command.kind == "STOP_TIMER" {
+            // The phone asked for a stop: run the same path as the Stop button so the entry
+            // keeps its idle segments and client id, then acknowledge. A failed stop stays
+            // pending and is retried on the next poll (20 s).
+            match crate::live::stop_timer(None).await {
+                Ok(snapshot) => {
+                    crate::transparency::log(
+                        "device.command",
+                        serde_json::json!({
+                            "type": command.kind,
+                            "seconds": snapshot.stopped_seconds,
+                        }),
+                    );
+                    let _ = client.ack_command(&device_id, &command.id).await;
+                    applied += 1;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, kind = command.kind, "remote stop failed");
+                }
+            }
+            continue;
+        }
         match crate::db::with_store(|store| {
             apply(store, &command.kind).map_err(|error| DbError::Key(error.to_string()))
         }) {
