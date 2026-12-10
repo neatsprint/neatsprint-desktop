@@ -549,10 +549,22 @@ impl ApiClient {
         let body = json!({ "item_id": item_id }).to_string().into_bytes();
         match self.signed_post("/work/start", body.clone()).await {
             Ok(value) => Ok(Self::id_from(&value)),
+            // The same machine re-opened after a crash: stop its own stale session and start again.
             Err(DeviceError::Api(ref message)) if message.starts_with("session_exists") => {
                 let _ = self.stop_work(None, None, None, 0, None, &[]).await;
                 let value = self.signed_post("/work/start", body).await?;
                 Ok(Self::id_from(&value))
+            }
+            // Another desktop or the web app owns the timer. Never stop it from here: the user
+            // stops it on that device or from the phone (one timer per user, ADR-040).
+            Err(DeviceError::Api(ref message))
+                if message.starts_with("session_on_other_device") =>
+            {
+                let detail = message
+                    .split_once(": ")
+                    .map(|(_, detail)| detail)
+                    .unwrap_or(message);
+                Err(DeviceError::Api(format!("Timer already running. {detail}")))
             }
             Err(error) => Err(error),
         }
