@@ -26,6 +26,9 @@ fn get(store: &LocalStore, key: &str) -> Option<String> {
 }
 
 pub async fn start_timer(item_id: Option<&str>) -> Result<TimerSnapshot, String> {
+    if !crate::device::signed_in() {
+        return Err("Sign in to track work.".to_string());
+    }
     let was_idle =
         crate::db::with_store(crate::timer::is_idle).map_err(|error| error.to_string())?;
     let snapshot = crate::db::with_store(|store| crate::timer::start(store, item_id))
@@ -145,6 +148,9 @@ pub async fn pause_timer() -> Result<TimerSnapshot, String> {
 }
 
 pub async fn resume_timer() -> Result<TimerSnapshot, String> {
+    if !crate::device::signed_in() {
+        return Err("Sign in to track work.".to_string());
+    }
     let snapshot = crate::db::with_store(crate::timer::resume).map_err(|e| e.to_string())?;
     if has_session() {
         let _ = ApiClient::from_env().resume_work().await;

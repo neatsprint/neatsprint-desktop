@@ -611,7 +611,7 @@ export default function App() {
   function requestInstallUpdate() {
     setConfirmAction({
       title: "Install the update and restart?",
-      body: "The agent closes and reopens on the new signed version. Queued work is kept.",
+      body: "The agent restarts on the new version and asks you to sign in again. Queued work is kept.",
       label: "Install and restart",
       run: () => void performInstallUpdate(),
     });
@@ -1131,7 +1131,7 @@ export default function App() {
                     type="button"
                     className="primary"
                     onClick={requestStart}
-                    disabled={busy || deviceState !== "active"}
+                    disabled={busy || !signedIn || deviceState !== "active"}
                   >
                     Start timer
                   </button>
@@ -1142,7 +1142,11 @@ export default function App() {
                   </button>
                 ) : null}
                 {timer.state === "paused" ? (
-                  <button type="button" onClick={() => void timerAction("resume")} disabled={busy}>
+                  <button
+                    type="button"
+                    onClick={() => void timerAction("resume")}
+                    disabled={busy || !signedIn}
+                  >
                     Resume
                   </button>
                 ) : null}
@@ -1152,6 +1156,9 @@ export default function App() {
                   </button>
                 ) : null}
               </div>
+              {!signedIn ? (
+                <p className="muted">Sign in from the Account tab to track work.</p>
+              ) : null}
               {timer.queuedWorklogs > 0 ? (
                 <p className="muted">
                   {timer.queuedWorklogs} entr{timer.queuedWorklogs === 1 ? "y" : "ies"} waiting to
