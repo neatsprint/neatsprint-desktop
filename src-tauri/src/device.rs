@@ -21,8 +21,23 @@ const LOCAL_ID_ENTRY: &str = "device-local-id";
 const SERVER_ID_ENTRY: &str = "device-server-id";
 const REFRESH_TOKEN_ENTRY: &str = "refresh-token";
 
+/// A process starts closed: a token minted in an earlier run must not sign the agent in
+/// before the person does (owner decision, 2026-12-13). `store_tokens` opens it for this
+/// process only; the keychain copy is removed at startup as well.
+static SESSION_CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+fn session_open() -> bool {
+    !SESSION_CLOSED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// True once this run has signed in; cheap and needs no keychain access.
+pub fn session_is_open() -> bool {
+    session_open()
+}
+
 /// The access token lives in memory only: Windows Credential Manager caps a blob at
-/// 2560 bytes and a JWT does not fit. On restart the refresh token mints a new one.
+/// 2560 bytes and a JWT does not fit. Within a run the refresh token mints a new one;
+/// a restart discards it so the agent always starts signed out.
 fn access_slot() -> &'static std::sync::Mutex<Option<String>> {
     static SLOT: std::sync::OnceLock<std::sync::Mutex<Option<String>>> = std::sync::OnceLock::new();
     SLOT.get_or_init(|| std::sync::Mutex::new(None))
@@ -212,25 +227,31 @@ pub fn clear_identity() -> Result<(), DeviceError> {
         }
     }
     set_access_token(None);
+    SESSION_CLOSED.store(true, std::sync::atomic::Ordering::SeqCst);
     Ok(())
 }
 
 pub fn store_tokens(tokens: &TokenPair) -> Result<(), DeviceError> {
     write_secret(REFRESH_TOKEN_ENTRY, &tokens.refresh_token)?;
     set_access_token(Some(tokens.access_token.clone()));
+    SESSION_CLOSED.store(false, std::sync::atomic::Ordering::SeqCst);
     Ok(())
 }
 
 pub fn signed_in() -> bool {
-    stored_refresh_token().ok().flatten().is_some()
+    session_open() && stored_refresh_token().ok().flatten().is_some()
 }
 
 pub fn stored_refresh_token() -> Result<Option<String>, DeviceError> {
+    if !session_open() {
+        return Ok(None);
+    }
     read_secret(REFRESH_TOKEN_ENTRY)
 }
 
 pub fn clear_tokens() -> Result<(), DeviceError> {
     set_access_token(None);
+    SESSION_CLOSED.store(true, std::sync::atomic::Ordering::SeqCst);
     if let Ok(item) = entry(REFRESH_TOKEN_ENTRY) {
         let _ = item.delete_credential();
     }
@@ -242,6 +263,15 @@ mod tests {
     use super::{canonical_message, hex_sha256};
     use ed25519_dalek::{Signer, SigningKey};
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn a_fresh_process_is_signed_out_even_with_a_stored_token() {
+        // The process starts closed; a refresh token left by an earlier run must not
+        // sign the agent in. This reads no keychain and is safe everywhere.
+        super::SESSION_CLOSED.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(!super::signed_in());
+        assert_eq!(super::stored_refresh_token().expect("closed"), None);
+    }
 
     #[test]
     fn canonical_message_matches_the_server_format() {

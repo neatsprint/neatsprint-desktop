@@ -43,6 +43,14 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            // Every launch starts signed out (owner decision 2026-12-13): a session minted in
+            // an earlier run must not track work before the person signs in again. The device
+            // key pair and queued worklogs survive; tokens, cached tasks and the account email
+            // do not. The single-instance plugin exits the second process before setup, so a
+            // second launch of a running agent leaves its session untouched.
+            if let Err(error) = device_link::sign_out() {
+                tracing::warn!(%error, "startup sign-out could not fully complete");
+            }
             capture::ensure_dpi_awareness();
             capture::spawn_worker();
             sync::spawn_worker();

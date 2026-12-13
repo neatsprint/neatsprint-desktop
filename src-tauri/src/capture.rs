@@ -507,6 +507,9 @@ pub fn spawn_worker() {
                 if !settings.enabled {
                     return Ok(());
                 }
+                if !crate::device::session_is_open() {
+                    return Ok(());
+                }
                 if crate::remote::state(store).map_err(|error| DbError::Key(error.to_string()))?
                     != crate::remote::DeviceState::Active
                 {
