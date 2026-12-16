@@ -4,23 +4,91 @@ use std::time::Duration;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 use crate::db::with_store;
 use crate::timer::{snapshot_now, TimerState};
 
+/// How the main window leaves the screen when hidden to the tray.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // both variants are matched on every platform; one is constructed per target
+enum HideStrategy {
+    /// Windows: minimize and remove from the taskbar. Restoring with `unminimize` is reliable
+    /// where a hidden WebView2 window can fail to come back or repaint.
+    MinimizeOffTaskbar,
+    /// Other platforms: hide the window.
+    Hide,
+}
+
+const fn hide_strategy() -> HideStrategy {
+    #[cfg(target_os = "windows")]
+    {
+        HideStrategy::MinimizeOffTaskbar
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        HideStrategy::Hide
+    }
+}
+
+/// Keep WebView2's `IsVisible` in step with the host window. Minimising or hiding the parent
+/// does not send the child webview those visibility messages; without this, WebView2 can keep
+/// a stale surface and show a blank window when restored from the tray (idle or not).
+#[cfg(target_os = "windows")]
+fn set_webview_visible<R: tauri::Runtime>(window: &WebviewWindow<R>, visible: bool) {
+    let _ = window.with_webview(move |webview| {
+        let controller = webview.controller();
+        // SAFETY: `controller` belongs to the live webview and this runs on the main thread.
+        let result = unsafe {
+            controller.SetIsVisible(visible).and_then(|()| {
+                if visible {
+                    controller.NotifyParentWindowPositionChanged()
+                } else {
+                    Ok(())
+                }
+            })
+        };
+        if let Err(error) = result {
+            tracing::debug!(%error, "webview visibility sync failed");
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn set_webview_visible<R: tauri::Runtime>(_window: &WebviewWindow<R>, _visible: bool) {}
+
 /// Bring the main window back to the foreground.
 pub fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
+        match hide_strategy() {
+            HideStrategy::MinimizeOffTaskbar => {
+                let _ = window.set_skip_taskbar(false);
+                let _ = window.show();
+                let _ = window.unminimize();
+                set_webview_visible(&window, true);
+            }
+            HideStrategy::Hide => {
+                let _ = window.show();
+                let _ = window.unminimize();
+            }
+        }
         let _ = window.set_focus();
     }
 }
 
-fn hide_main(app: &AppHandle) {
+/// Hide the window to the tray; the agent keeps running in the background.
+pub fn hide_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
+        match hide_strategy() {
+            HideStrategy::MinimizeOffTaskbar => {
+                set_webview_visible(&window, false);
+                let _ = window.set_skip_taskbar(true);
+                let _ = window.minimize();
+            }
+            HideStrategy::Hide => {
+                let _ = window.hide();
+            }
+        }
     }
 }
 
@@ -181,12 +249,25 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
 /// Closing the window hides it; the tray keeps the agent running.
 pub fn hide_on_close(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        let handle = window.clone();
+        let handle = app.clone();
         window.on_window_event(move |event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                let _ = handle.hide();
+                hide_main(&handle);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{hide_strategy, HideStrategy};
+
+    #[test]
+    fn hiding_to_tray_uses_the_platform_strategy() {
+        #[cfg(target_os = "windows")]
+        assert_eq!(hide_strategy(), HideStrategy::MinimizeOffTaskbar);
+        #[cfg(not(target_os = "windows"))]
+        assert_eq!(hide_strategy(), HideStrategy::Hide);
     }
 }

@@ -302,6 +302,12 @@ pub fn db_status() -> Result<crate::db::StoreStatus, String> {
         .map_err(|error| error.to_string())
 }
 
+/// Hide the main window to the tray through the same path as the tray menu and close button.
+#[tauri::command]
+pub fn hide_to_tray(app: tauri::AppHandle) {
+    crate::tray::hide_main(&app);
+}
+
 /// Forget the local tokens and any cached account data (the device key pair stays).
 #[tauri::command]
 pub fn sign_out() -> Result<(), String> {
