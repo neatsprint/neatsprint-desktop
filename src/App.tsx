@@ -1,6 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 type AgentStatus = {
@@ -795,7 +794,7 @@ export default function App() {
 
   async function hideToTray() {
     try {
-      await getCurrentWindow().hide();
+      await invoke("hide_to_tray");
     } catch (reason) {
       setError(`Could not hide the window to the tray: ${String(reason)}`);
     }

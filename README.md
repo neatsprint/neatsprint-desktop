@@ -37,8 +37,10 @@ npm run format:check   # Prettier
 npx tauri build --debug --no-bundle
 ```
 
-Closing the window hides it to the tray; quit from the tray menu. The tray also shows and
-hides the window and re-focuses it when a second instance is started.
+Closing the window hides it to the tray; quit from the tray menu. On Windows, hiding to the tray
+minimizes the window off the taskbar and syncs WebView2's visibility so restoring it never paints a
+blank surface. The tray also shows and hides the window and re-focuses it when a second instance is
+started.
 
 ```text
 src/          React UI (TypeScript strict)
