@@ -22,14 +22,27 @@ use serde::{Deserialize, Serialize};
 use crate::device::KEYCHAIN_SERVICE;
 
 // v2 added pending_screenshots.session_id; v3 added the idle columns on
-// pending_worklogs (ADR-022); v4 stores the per-segment idle list (ADR-025).
+// pending_worklogs (ADR-022); v4 stores the per-segment idle list (ADR-025);
+// v5 adds capture-lease receipt metadata on pending_screenshots (ADR-049).
 // Existing stores only migrate when this is bumped.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// Sync-state key holding the signed-in account's email, shown in the agent UI.
 pub const ACCOUNT_EMAIL: &str = "account.email";
-/// One queued capture: id, captured_at, blob path, attempts, monitoring session.
-pub type DueScreenshot = (String, String, String, i64, Option<String>);
+
+/// One queued capture with its optional capture-lease receipt metadata.
+#[derive(Debug, Clone)]
+pub struct DueScreenshot {
+    pub id: String,
+    pub captured_at: String,
+    pub blob_path: String,
+    pub attempts: i64,
+    pub session_id: Option<String>,
+    pub lease_id: Option<String>,
+    pub slot_index: Option<i64>,
+    pub prev_hash: Option<String>,
+    pub receipt_signature: Option<String>,
+}
 const WRAP_SECRET_ENTRY: &str = "db-wrap-secret";
 const DB_FILE: &str = "agent.db";
 const KEY_FILE: &str = "db.key";
@@ -246,6 +259,10 @@ fn apply_schema(conn: &Connection) -> Result<(), DbError> {
             blob_path TEXT,
             state TEXT NOT NULL,
             session_id TEXT,
+            lease_id TEXT,
+            slot_index INTEGER,
+            prev_hash TEXT,
+            receipt_signature TEXT,
             attempts INTEGER NOT NULL DEFAULT 0,
             next_attempt_at TEXT,
             last_error TEXT
@@ -272,6 +289,20 @@ fn apply_schema(conn: &Connection) -> Result<(), DbError> {
             "ALTER TABLE pending_screenshots ADD COLUMN session_id TEXT",
             [],
         )?;
+    }
+    // v5: captures carry lease-receipt metadata; legacy rows stay NULL (LEGACY_UNVERIFIED).
+    for (column, kind) in [
+        ("lease_id", "TEXT"),
+        ("slot_index", "INTEGER"),
+        ("prev_hash", "TEXT"),
+        ("receipt_signature", "TEXT"),
+    ] {
+        if !columns.iter().any(|name| name == column) {
+            conn.execute(
+                &format!("ALTER TABLE pending_screenshots ADD COLUMN {column} {kind}"),
+                [],
+            )?;
+        }
     }
     // v3: queued entries remember their idle totals (ADR-022).
     let worklog_columns: Vec<String> = {
@@ -510,6 +541,42 @@ impl LocalStore {
         Ok(())
     }
 
+    /// Record a capture that belongs to a server-issued lease slot and carries a signed receipt.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_leased_screenshot(
+        &self,
+        id: &str,
+        captured_at: &str,
+        blob_path: &str,
+        session_id: Option<&str>,
+        lease_id: &str,
+        slot_index: i64,
+        prev_hash: &str,
+        receipt_signature: &str,
+    ) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT INTO pending_screenshots
+                (id, captured_at, blob_path, state, session_id, lease_id, slot_index,
+                 prev_hash, receipt_signature, attempts)
+             VALUES (?1, ?2, ?3, 'ENCRYPTED', ?4, ?5, ?6, ?7, ?8, 0)
+             ON CONFLICT(id) DO UPDATE SET state = excluded.state,
+                 blob_path = excluded.blob_path, session_id = excluded.session_id,
+                 lease_id = excluded.lease_id, slot_index = excluded.slot_index,
+                 prev_hash = excluded.prev_hash, receipt_signature = excluded.receipt_signature",
+            (
+                id,
+                captured_at,
+                blob_path,
+                session_id,
+                lease_id,
+                slot_index,
+                prev_hash,
+                receipt_signature,
+            ),
+        )?;
+        Ok(())
+    }
+
     /// (id, blob_path, state) for every capture row.
     pub fn screenshot_rows(&self) -> Result<Vec<(String, String, String)>, DbError> {
         let mut statement = self.conn.prepare(
@@ -537,11 +604,11 @@ impl LocalStore {
         Ok(())
     }
 
-    /// Encrypted frames whose retry time has arrived:
-    /// (id, captured_at, path, attempts, session_id).
+    /// Encrypted frames whose retry time has arrived, including receipt metadata.
     pub fn due_screenshots(&self, now: &str, limit: usize) -> Result<Vec<DueScreenshot>, DbError> {
         let mut statement = self.conn.prepare(
-            "SELECT id, captured_at, COALESCE(blob_path, ''), attempts, session_id
+            "SELECT id, captured_at, COALESCE(blob_path, ''), attempts, session_id,
+                    lease_id, slot_index, prev_hash, receipt_signature
              FROM pending_screenshots
              WHERE state = 'ENCRYPTED'
                AND (next_attempt_at IS NULL OR next_attempt_at <= ?1)
@@ -549,13 +616,17 @@ impl LocalStore {
              LIMIT ?2",
         )?;
         let rows = statement.query_map((now, limit as i64), |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
-            ))
+            Ok(DueScreenshot {
+                id: row.get(0)?,
+                captured_at: row.get(1)?,
+                blob_path: row.get(2)?,
+                attempts: row.get(3)?,
+                session_id: row.get(4)?,
+                lease_id: row.get(5)?,
+                slot_index: row.get(6)?,
+                prev_hash: row.get(7)?,
+                receipt_signature: row.get(8)?,
+            })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
@@ -934,6 +1005,72 @@ mod tests {
     }
 
     #[test]
+    fn upgrading_a_v4_store_keeps_legacy_captures_without_receipt_metadata() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let secret = [19u8; 32];
+        let legacy = LocalStore::open_with(dir.path(), &secret).expect("open store");
+        for column in ["lease_id", "slot_index", "prev_hash", "receipt_signature"] {
+            legacy
+                .conn
+                .execute(
+                    &format!("ALTER TABLE pending_screenshots DROP COLUMN {column}"),
+                    [],
+                )
+                .expect("drop capture receipt column");
+        }
+        legacy
+            .conn
+            .execute(
+                "INSERT INTO pending_screenshots
+                    (id, captured_at, blob_path, state, session_id, attempts)
+                 VALUES ('legacy-shot', '2026-12-07T09:00:00Z', '/tmp/x.bin', 'ENCRYPTED',
+                         'session-1', 0)",
+                [],
+            )
+            .expect("seed legacy screenshot");
+        legacy
+            .conn
+            .pragma_update(None, "user_version", 4i64)
+            .expect("mark v4");
+        drop(legacy);
+
+        let upgraded = LocalStore::open_with(dir.path(), &secret).expect("reopen and migrate");
+        let version: i64 = upgraded
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("schema version");
+        assert_eq!(version, super::SCHEMA_VERSION);
+        let due = upgraded
+            .due_screenshots("2026-12-08T00:00:00Z", 10)
+            .expect("due screenshots");
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].id, "legacy-shot");
+        assert!(due[0].lease_id.is_none());
+        assert!(due[0].receipt_signature.is_none());
+
+        upgraded
+            .insert_leased_screenshot(
+                "leased-shot",
+                "2026-12-07T09:05:00.000Z",
+                "/tmp/y.bin",
+                Some("session-1"),
+                "lease-1",
+                2,
+                crate::capture_lease::GENESIS_HASH,
+                "sig",
+            )
+            .expect("leased screenshot");
+        let due = upgraded
+            .due_screenshots("2026-12-08T00:00:00Z", 10)
+            .expect("due screenshots");
+        assert_eq!(due.len(), 2);
+        let leased = due.iter().find(|row| row.id == "leased-shot").unwrap();
+        assert_eq!(leased.lease_id.as_deref(), Some("lease-1"));
+        assert_eq!(leased.slot_index, Some(2));
+        assert_eq!(leased.receipt_signature.as_deref(), Some("sig"));
+    }
+
+    #[test]
     fn upgrading_a_v3_store_keeps_legacy_rows_and_adds_segments() {
         let dir = tempfile::tempdir().expect("temp dir");
         let secret = [17u8; 32];
@@ -967,7 +1104,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("schema version");
         assert_eq!(version, super::SCHEMA_VERSION);
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
 
         let due = upgraded
             .due_worklogs("2026-12-08T00:00:00Z", 10)

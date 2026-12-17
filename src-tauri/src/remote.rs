@@ -82,6 +82,7 @@ pub fn apply(store: &LocalStore, kind: &str) -> Result<DeviceState, crate::captu
             let _ = crate::timer::pause(store);
             let _ = device::clear_identity();
             let _ = store.set_sync_state(crate::db::ACCOUNT_EMAIL, "");
+            let _ = crate::capture_lease::clear_lease_state(store);
             set_state(store, DeviceState::Revoked)?;
         }
         "WIPE" => {

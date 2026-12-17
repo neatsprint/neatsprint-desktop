@@ -33,7 +33,7 @@ keyring = { version = "3", features = ["windows-native", "apple-native"] }
 rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking", "multipart"] }
 sha2 = "0.10"
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v4", "v7"] }
 
 # Encrypted local store (M3-T24)
 aes-gcm = "0.10"
