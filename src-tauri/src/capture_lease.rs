@@ -295,6 +295,46 @@ pub fn sign_receipt_with_key(
     }
 }
 
+/// Canonical signed `DELETE_CAPTURE` intent for one lease slot (matches the server).
+#[allow(clippy::too_many_arguments)]
+pub fn deletion_canonical_bytes(
+    tenant_id: &str,
+    device_id: &str,
+    user_id: &str,
+    lease_id: &str,
+    slot_index: u32,
+    client_id: &str,
+    slot_time: &str,
+) -> Vec<u8> {
+    format!(
+        concat!(
+            r#"{{"action":"DELETE_CAPTURE","client_id":"{}","device_id":"{}","lease_id":"{}","#,
+            r#""slot_index":{},"slot_time":"{}","tenant_id":"{}","user_id":"{}"}}"#
+        ),
+        client_id, device_id, lease_id, slot_index, slot_time, tenant_id, user_id
+    )
+    .into_bytes()
+}
+
+pub fn sign_deletion_with_key(
+    signing: &SigningKey,
+    lease: &CaptureLease,
+    slot_index: u32,
+    client_id: &str,
+    slot_time: &str,
+) -> String {
+    let canonical = deletion_canonical_bytes(
+        &lease.tenant_id,
+        &lease.device_id,
+        &lease.user_id,
+        &lease.id,
+        slot_index,
+        client_id,
+        slot_time,
+    );
+    STANDARD.encode(signing.sign(&canonical).to_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::TimeZone;
@@ -311,6 +351,9 @@ mod tests {
     const CANONICAL_HASH: &str = "157b141d5d787900f63e3964d942c3be8fd974c0790be9a23519ff9f88d88ecf";
     const CANONICAL_SIGNATURE: &str =
         "uhOAgCfTuEeBKW6aVmRXrfAGMkhDtzS71jRpNWd22Opgy0S6H3+vU2XjCc0PjLoNw4TalBBkUV9WXndNIeATDQ==";
+    const DELETION_CANONICAL: &str = r#"{"action":"DELETE_CAPTURE","client_id":"0193a1b2-c3d4-7e5f-8a90-123456789abc","device_id":"44444444-4444-7444-8444-444444444444","lease_id":"11111111-1111-7111-8111-111111111111","slot_index":0,"slot_time":"2026-12-17T09:06:32.000Z","tenant_id":"22222222-2222-7222-8222-222222222222","user_id":"33333333-3333-7333-8333-333333333333"}"#;
+    const DELETION_SIGNATURE: &str =
+        "U8OfHpbynYzmYtQevlpEQ6pfKMCflvxtNGt76b0g2BO1crhyJFGEsaXzEA//cZizdpfSzc2v4AnAeyykSFheDA==";
 
     fn lease() -> CaptureLease {
         CaptureLease {
@@ -380,6 +423,19 @@ mod tests {
         );
         assert_eq!(signed.receipt_hash, CANONICAL_HASH);
         assert_eq!(signed.signature, CANONICAL_SIGNATURE);
+    }
+
+    #[test]
+    fn deletion_intent_matches_server_vector_and_signature() {
+        let lease = lease();
+        let slot = canonical_captured_at(slot_time(&lease, 0).unwrap());
+        let canonical = deletion_canonical_bytes(TENANT, DEVICE, USER, LEASE, 0, CLIENT, &slot);
+        assert_eq!(String::from_utf8(canonical).unwrap(), DELETION_CANONICAL);
+        let signing = SigningKey::from_bytes(&[7u8; 32]);
+        assert_eq!(
+            sign_deletion_with_key(&signing, &lease, 0, CLIENT, &slot),
+            DELETION_SIGNATURE
+        );
     }
 
     #[test]

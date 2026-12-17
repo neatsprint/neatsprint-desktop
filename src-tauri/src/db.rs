@@ -23,9 +23,10 @@ use crate::device::KEYCHAIN_SERVICE;
 
 // v2 added pending_screenshots.session_id; v3 added the idle columns on
 // pending_worklogs (ADR-022); v4 stores the per-segment idle list (ADR-025);
-// v5 adds capture-lease receipt metadata on pending_screenshots (ADR-049).
+// v5 adds capture-lease receipt metadata on pending_screenshots (ADR-049);
+// v6 adds the lease snapshot/slot time and the offline deletion-intent queue (IMP-AGT-02).
 // Existing stores only migrate when this is bumped.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// Sync-state key holding the signed-in account's email, shown in the agent UI.
 pub const ACCOUNT_EMAIL: &str = "account.email";
@@ -42,6 +43,26 @@ pub struct DueScreenshot {
     pub slot_index: Option<i64>,
     pub prev_hash: Option<String>,
     pub receipt_signature: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LeasedScreenshotMeta {
+    pub lease_json: String,
+    pub slot_time: String,
+    pub slot_index: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingCaptureDeletion {
+    pub client_id: String,
+    pub lease_id: String,
+    pub slot_index: i64,
+    pub slot_time: String,
+    pub tenant_id: String,
+    pub user_id: String,
+    pub device_id: String,
+    pub signature: String,
+    pub attempts: i64,
 }
 const WRAP_SECRET_ENTRY: &str = "db-wrap-secret";
 const DB_FILE: &str = "agent.db";
@@ -263,12 +284,31 @@ fn apply_schema(conn: &Connection) -> Result<(), DbError> {
             slot_index INTEGER,
             prev_hash TEXT,
             receipt_signature TEXT,
+            lease_json TEXT,
+            slot_time TEXT,
             attempts INTEGER NOT NULL DEFAULT 0,
             next_attempt_at TEXT,
             last_error TEXT
         );
         CREATE INDEX IF NOT EXISTS ix_pending_screenshots_due
             ON pending_screenshots (next_attempt_at, captured_at);
+
+        CREATE TABLE IF NOT EXISTS pending_capture_deletions (
+            client_id TEXT PRIMARY KEY,
+            lease_id TEXT NOT NULL,
+            slot_index INTEGER NOT NULL,
+            slot_time TEXT NOT NULL,
+            tenant_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            device_id TEXT NOT NULL,
+            signature TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            next_attempt_at TEXT,
+            last_error TEXT,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS ix_pending_capture_deletions_due
+            ON pending_capture_deletions (next_attempt_at, created_at);
 
         CREATE TABLE IF NOT EXISTS sync_state (
             key TEXT PRIMARY KEY,
@@ -296,6 +336,8 @@ fn apply_schema(conn: &Connection) -> Result<(), DbError> {
         ("slot_index", "INTEGER"),
         ("prev_hash", "TEXT"),
         ("receipt_signature", "TEXT"),
+        ("lease_json", "TEXT"),
+        ("slot_time", "TEXT"),
     ] {
         if !columns.iter().any(|name| name == column) {
             conn.execute(
@@ -553,16 +595,19 @@ impl LocalStore {
         slot_index: i64,
         prev_hash: &str,
         receipt_signature: &str,
+        lease_json: &str,
+        slot_time: &str,
     ) -> Result<(), DbError> {
         self.conn.execute(
             "INSERT INTO pending_screenshots
                 (id, captured_at, blob_path, state, session_id, lease_id, slot_index,
-                 prev_hash, receipt_signature, attempts)
-             VALUES (?1, ?2, ?3, 'ENCRYPTED', ?4, ?5, ?6, ?7, ?8, 0)
+                 prev_hash, receipt_signature, lease_json, slot_time, attempts)
+             VALUES (?1, ?2, ?3, 'ENCRYPTED', ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0)
              ON CONFLICT(id) DO UPDATE SET state = excluded.state,
                  blob_path = excluded.blob_path, session_id = excluded.session_id,
                  lease_id = excluded.lease_id, slot_index = excluded.slot_index,
-                 prev_hash = excluded.prev_hash, receipt_signature = excluded.receipt_signature",
+                 prev_hash = excluded.prev_hash, receipt_signature = excluded.receipt_signature,
+                 lease_json = excluded.lease_json, slot_time = excluded.slot_time",
             (
                 id,
                 captured_at,
@@ -572,9 +617,120 @@ impl LocalStore {
                 slot_index,
                 prev_hash,
                 receipt_signature,
+                lease_json,
+                slot_time,
             ),
         )?;
         Ok(())
+    }
+
+    /// Lease snapshot and scheduled slot time for one queued capture, when it is leased.
+    pub fn leased_screenshot_meta(
+        &self,
+        id: &str,
+    ) -> Result<Option<LeasedScreenshotMeta>, DbError> {
+        let mut statement = self.conn.prepare(
+            "SELECT lease_json, COALESCE(slot_time, ''), COALESCE(slot_index, 0)
+             FROM pending_screenshots
+             WHERE id = ?1 AND lease_id IS NOT NULL AND lease_json IS NOT NULL",
+        )?;
+        let mut rows = statement.query([id])?;
+        if let Some(row) = rows.next()? {
+            return Ok(Some(LeasedScreenshotMeta {
+                lease_json: row.get(0)?,
+                slot_time: row.get(1)?,
+                slot_index: row.get(2)?,
+            }));
+        }
+        Ok(None)
+    }
+
+    /// Queue an offline-signed capture deletion intent (IMP-AGT-02).
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_capture_deletion(
+        &self,
+        client_id: &str,
+        lease_id: &str,
+        slot_index: i64,
+        slot_time: &str,
+        tenant_id: &str,
+        user_id: &str,
+        device_id: &str,
+        signature: &str,
+    ) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT INTO pending_capture_deletions
+                (client_id, lease_id, slot_index, slot_time, tenant_id, user_id, device_id,
+                 signature, attempts, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, datetime('now'))
+             ON CONFLICT(client_id) DO NOTHING",
+            (
+                client_id, lease_id, slot_index, slot_time, tenant_id, user_id, device_id,
+                signature,
+            ),
+        )?;
+        Ok(())
+    }
+
+    pub fn due_capture_deletions(
+        &self,
+        now: &str,
+        limit: usize,
+    ) -> Result<Vec<PendingCaptureDeletion>, DbError> {
+        let mut statement = self.conn.prepare(
+            "SELECT client_id, lease_id, slot_index, slot_time, tenant_id, user_id,
+                    device_id, signature, attempts
+             FROM pending_capture_deletions
+             WHERE next_attempt_at IS NULL OR next_attempt_at <= ?1
+             ORDER BY created_at
+             LIMIT ?2",
+        )?;
+        let rows = statement.query_map((now, limit as i64), |row| {
+            Ok(PendingCaptureDeletion {
+                client_id: row.get(0)?,
+                lease_id: row.get(1)?,
+                slot_index: row.get(2)?,
+                slot_time: row.get(3)?,
+                tenant_id: row.get(4)?,
+                user_id: row.get(5)?,
+                device_id: row.get(6)?,
+                signature: row.get(7)?,
+                attempts: row.get(8)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn mark_capture_deletion_attempt(
+        &self,
+        client_id: &str,
+        attempts: i64,
+        next_attempt_at: Option<&str>,
+        error: Option<&str>,
+    ) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE pending_capture_deletions
+             SET attempts = ?2, next_attempt_at = ?3, last_error = ?4
+             WHERE client_id = ?1",
+            (client_id, attempts, next_attempt_at, error),
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_capture_deletion(&self, client_id: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "DELETE FROM pending_capture_deletions WHERE client_id = ?1",
+            [client_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn pending_capture_deletions(&self) -> Result<i64, DbError> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM pending_capture_deletions",
+            [],
+            |row| row.get(0),
+        )?)
     }
 
     /// (id, blob_path, state) for every capture row.
@@ -732,6 +888,7 @@ impl LocalStore {
         self.conn.execute_batch(
             "DELETE FROM pending_worklogs;
              DELETE FROM pending_screenshots;
+             DELETE FROM pending_capture_deletions;
              DELETE FROM local_tasks;
              DELETE FROM sync_state;",
         )?;
@@ -1009,7 +1166,14 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let secret = [19u8; 32];
         let legacy = LocalStore::open_with(dir.path(), &secret).expect("open store");
-        for column in ["lease_id", "slot_index", "prev_hash", "receipt_signature"] {
+        for column in [
+            "lease_id",
+            "slot_index",
+            "prev_hash",
+            "receipt_signature",
+            "lease_json",
+            "slot_time",
+        ] {
             legacy
                 .conn
                 .execute(
@@ -1018,6 +1182,10 @@ mod tests {
                 )
                 .expect("drop capture receipt column");
         }
+        legacy
+            .conn
+            .execute_batch("DROP TABLE pending_capture_deletions;")
+            .expect("drop deletion queue");
         legacy
             .conn
             .execute(
@@ -1058,8 +1226,38 @@ mod tests {
                 2,
                 crate::capture_lease::GENESIS_HASH,
                 "sig",
+                r#"{"id":"lease-1"}"#,
+                "2026-12-07T09:20:00.000Z",
             )
             .expect("leased screenshot");
+        let meta = upgraded
+            .leased_screenshot_meta("leased-shot")
+            .expect("meta")
+            .expect("leased meta");
+        assert_eq!(meta.slot_time, "2026-12-07T09:20:00.000Z");
+        assert!(meta.lease_json.contains("lease-1"));
+        upgraded
+            .enqueue_capture_deletion(
+                "deletion-1",
+                "lease-1",
+                2,
+                "2026-12-07T09:20:00.000Z",
+                "tenant-1",
+                "user-1",
+                "device-1",
+                "signed-intent",
+            )
+            .expect("queue deletion");
+        let pending = upgraded
+            .due_capture_deletions("2026-12-08T00:00:00Z", 10)
+            .expect("due deletions");
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].client_id, "deletion-1");
+        assert_eq!(pending[0].signature, "signed-intent");
+        upgraded
+            .delete_capture_deletion("deletion-1")
+            .expect("delete deletion row");
+        assert_eq!(upgraded.pending_capture_deletions().expect("count"), 0);
         let due = upgraded
             .due_screenshots("2026-12-08T00:00:00Z", 10)
             .expect("due screenshots");
@@ -1104,7 +1302,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("schema version");
         assert_eq!(version, super::SCHEMA_VERSION);
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
 
         let due = upgraded
             .due_worklogs("2026-12-08T00:00:00Z", 10)
