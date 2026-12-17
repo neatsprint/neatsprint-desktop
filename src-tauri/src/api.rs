@@ -37,6 +37,7 @@ struct RegisterBody<'a> {
     name: &'a str,
     platform: &'a str,
     public_key: &'a str,
+    agent_version: &'a str,
 }
 
 #[derive(Debug, Serialize)]
@@ -201,6 +202,7 @@ impl ApiClient {
                 name,
                 platform,
                 public_key,
+                agent_version: crate::agent_version(),
             })
             .send()
             .await?;
@@ -523,8 +525,11 @@ impl ApiClient {
     }
 
     pub async fn sync_worklogs(&self, entries: &[SyncEntry]) -> Result<SyncAck, DeviceError> {
-        let body = serde_json::to_vec(&serde_json::json!({ "entries": entries }))
-            .map_err(|error| DeviceError::Api(error.to_string()))?;
+        let body = serde_json::to_vec(&serde_json::json!({
+            "entries": entries,
+            "agent_version": crate::agent_version(),
+        }))
+        .map_err(|error| DeviceError::Api(error.to_string()))?;
         let value = self.signed_post("/work/sync", body).await?;
         serde_json::from_value(value)
             .map_err(|error| DeviceError::Api(format!("unexpected sync response: {error}")))
@@ -568,7 +573,12 @@ impl ApiClient {
 
     /// Start a server work session, clearing a stale one first.
     pub async fn start_work(&self, item_id: Option<&str>) -> Result<String, DeviceError> {
-        let body = json!({ "item_id": item_id }).to_string().into_bytes();
+        let body = json!({
+            "item_id": item_id,
+            "agent_version": crate::agent_version(),
+        })
+        .to_string()
+        .into_bytes();
         match self.signed_post("/work/start", body.clone()).await {
             Ok(value) => Ok(Self::id_from(&value)),
             // The same machine re-opened after a crash: stop its own stale session and start again.
@@ -647,6 +657,8 @@ impl ApiClient {
         let body = json!({
             "work_session_id": work_session_id,
             "device_id": device_id,
+            "agent_version": crate::agent_version(),
+            "platform": crate::device_link::platform(),
         })
         .to_string()
         .into_bytes();
@@ -670,6 +682,8 @@ impl ApiClient {
         let body = json!({
             "active_seconds": active_seconds,
             "idle_seconds": idle_seconds,
+            "agent_version": crate::agent_version(),
+            "platform": crate::device_link::platform(),
         })
         .to_string()
         .into_bytes();

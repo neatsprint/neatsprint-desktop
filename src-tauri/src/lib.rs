@@ -24,6 +24,11 @@ pub mod transparency;
 mod tray;
 pub mod update;
 
+/// The agent's build version; reported to the server for the ADR-049 version policy.
+pub fn agent_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
 pub fn run() {
     crash::install_hook();
     tracing_subscriber::fmt()
