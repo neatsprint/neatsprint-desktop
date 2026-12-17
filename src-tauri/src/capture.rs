@@ -438,6 +438,11 @@ pub fn capture_slot(
     let png = source.capture(monitor)?;
     let blob = encrypt_frame(&png)?;
     let captured_at = crate::capture_lease::canonical_captured_at(Utc::now());
+    let slot_time = crate::capture_lease::slot_time(lease, slot_index)
+        .map(crate::capture_lease::canonical_captured_at)
+        .ok_or_else(|| CaptureError::Source("lease slot is outside its window".to_string()))?;
+    let lease_json = serde_json::to_string(lease)
+        .map_err(|error| CaptureError::Key(format!("lease snapshot failed: {error}")))?;
     let client_id = Uuid::now_v7().to_string();
     let prev_hash = crate::capture_lease::chain_head(store, &lease.id)?;
     let content_hash = crate::device::hex_sha256(&png);
@@ -460,6 +465,8 @@ pub fn capture_slot(
         i64::from(slot_index),
         &prev_hash,
         &signed.signature,
+        &lease_json,
+        &slot_time,
     )?;
     crate::capture_lease::set_chain_head(store, &lease.id, &signed.receipt_hash)?;
     store.set_sync_state(KEY_LAST_AT, &captured_at)?;

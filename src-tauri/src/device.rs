@@ -184,6 +184,23 @@ impl DeviceIdentity {
         )
     }
 
+    /// Sign one `DELETE_CAPTURE` intent for a lease slot (IMP-AGT-02).
+    pub fn sign_capture_deletion(
+        &self,
+        lease: &crate::capture_lease::CaptureLease,
+        slot_index: u32,
+        client_id: &str,
+        slot_time: &str,
+    ) -> String {
+        crate::capture_lease::sign_deletion_with_key(
+            &self.signing,
+            lease,
+            slot_index,
+            client_id,
+            slot_time,
+        )
+    }
+
     #[cfg(test)]
     pub fn for_test(signing: SigningKey, device_id: &str) -> Self {
         Self {

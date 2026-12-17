@@ -35,6 +35,7 @@ pub struct SyncReport {
     pub failed: usize,
     pub tasks: usize,
     pub uploaded: usize,
+    pub deletions: usize,
     pub error: Option<String>,
 }
 
@@ -116,6 +117,7 @@ pub async fn run_once(client: &ApiClient) -> SyncReport {
             serde_json::json!({ "ok": false, "error": error }),
         );
     }
+    report.deletions = crate::live::submit_pending_deletions(client).await;
     report.uploaded = crate::live::upload_pending(client).await;
     crate::live::maybe_heartbeat(client).await;
 

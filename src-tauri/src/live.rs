@@ -7,7 +7,9 @@
 use chrono::{Duration, Utc};
 use serde_json::json;
 
-use crate::api::{ApiClient, CaptureReceiptUpload, IdleSegmentPayload};
+use crate::api::{
+    ApiClient, CaptureDeletionIntentUpload, CaptureReceiptUpload, IdleSegmentPayload,
+};
 use crate::db::{DbError, LocalStore};
 use crate::idle::IdleSegmentView;
 use crate::timer::TimerSnapshot;
@@ -348,6 +350,67 @@ pub fn current_monitor_session() -> Option<String> {
     crate::db::with_store(|store| Ok(get(store, K_MONITOR)))
         .ok()
         .flatten()
+}
+
+/// Submit queued, offline-signed capture deletion intents (IMP-AGT-02).
+pub async fn submit_pending_deletions(client: &ApiClient) -> usize {
+    let rows =
+        crate::db::with_store(|store| store.due_capture_deletions(&Utc::now().to_rfc3339(), 10))
+            .unwrap_or_default();
+    let mut submitted = 0;
+    for row in rows {
+        let intent = CaptureDeletionIntentUpload {
+            lease_id: row.lease_id.clone(),
+            slot_index: row.slot_index,
+            client_id: row.client_id.clone(),
+            slot_time: row.slot_time.clone(),
+            signature: row.signature.clone(),
+        };
+        match client.submit_capture_deletion(&intent).await {
+            Ok(()) => {
+                let _ =
+                    crate::db::with_store(|store| store.delete_capture_deletion(&row.client_id));
+                crate::transparency::log(
+                    "capture.deletion",
+                    json!({ "id": row.client_id, "slot_index": row.slot_index }),
+                );
+                submitted += 1;
+            }
+            Err(error) => {
+                let message = error.to_string();
+                let code = message.split(':').next().unwrap_or("").trim();
+                let terminal = matches!(
+                    code,
+                    "window_closed"
+                        | "capture_lease_not_found"
+                        | "capture_slot_invalid"
+                        | "capture_deletion_invalid"
+                        | "device_inactive"
+                        | "permission_denied"
+                );
+                if terminal {
+                    let _ = crate::db::with_store(|store| {
+                        store.delete_capture_deletion(&row.client_id)
+                    });
+                    crate::transparency::log(
+                        "capture.deletion_dropped",
+                        json!({ "id": row.client_id, "error": message }),
+                    );
+                } else {
+                    let next = Utc::now() + crate::sync::backoff(row.attempts + 1);
+                    let _ = crate::db::with_store(|store| {
+                        store.mark_capture_deletion_attempt(
+                            &row.client_id,
+                            row.attempts + 1,
+                            Some(&next.to_rfc3339()),
+                            Some(&message),
+                        )
+                    });
+                }
+            }
+        }
+    }
+    submitted
 }
 
 /// Upload encrypted captures for their own (possibly stopped) monitoring session.

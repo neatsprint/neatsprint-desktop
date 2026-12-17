@@ -95,6 +95,16 @@ pub struct CaptureReceiptUpload {
     pub receipt_signature: String,
 }
 
+/// Signed capture deletion intent uploaded by the agent (IMP-AGT-02).
+#[derive(Debug, Clone, Serialize)]
+pub struct CaptureDeletionIntentUpload {
+    pub lease_id: String,
+    pub slot_index: i64,
+    pub client_id: String,
+    pub slot_time: String,
+    pub signature: String,
+}
+
 /// One idle period in the payload shape shared by `/work/stop` and `/work/sync`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct IdleSegmentPayload {
@@ -665,6 +675,17 @@ impl ApiClient {
         .into_bytes();
         self.signed_post(&format!("/monitor/sessions/{session_id}/heartbeat"), body)
             .await?;
+        Ok(())
+    }
+
+    /// Submit a signed capture deletion intent so the server records a tombstone (IMP-AGT-02).
+    pub async fn submit_capture_deletion(
+        &self,
+        intent: &CaptureDeletionIntentUpload,
+    ) -> Result<(), DeviceError> {
+        let body =
+            serde_json::to_vec(intent).map_err(|error| DeviceError::Api(error.to_string()))?;
+        self.signed_post("/monitor/capture-deletions", body).await?;
         Ok(())
     }
 
