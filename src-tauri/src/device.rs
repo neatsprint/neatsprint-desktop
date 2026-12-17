@@ -159,6 +159,40 @@ impl DeviceIdentity {
         STANDARD.encode(self.signing.verifying_key().to_bytes())
     }
 
+    /// Sign one capture receipt over the canonical lease fields (ADR-049).
+    #[allow(clippy::too_many_arguments)]
+    pub fn sign_capture_receipt(
+        &self,
+        lease: &crate::capture_lease::CaptureLease,
+        slot_index: u32,
+        client_id: &str,
+        captured_at: &str,
+        content_hash: &str,
+        prev_hash: &str,
+    ) -> crate::capture_lease::SignedReceipt {
+        crate::capture_lease::sign_receipt_with_key(
+            &self.signing,
+            &lease.tenant_id,
+            &lease.device_id,
+            &lease.user_id,
+            &lease.id,
+            slot_index,
+            client_id,
+            captured_at,
+            content_hash,
+            prev_hash,
+        )
+    }
+
+    #[cfg(test)]
+    pub fn for_test(signing: SigningKey, device_id: &str) -> Self {
+        Self {
+            local_id: Uuid::new_v4().to_string(),
+            device_id: Some(device_id.to_string()),
+            signing,
+        }
+    }
+
     /// `X-Device-ID` and `X-Device-Proof` for one request.
     pub fn proof_headers(
         &self,

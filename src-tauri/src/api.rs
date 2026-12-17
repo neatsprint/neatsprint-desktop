@@ -4,6 +4,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::capture_lease::CaptureLease;
 use crate::db::CachedTask;
 use crate::device::{DeviceError, DeviceIdentity, DeviceRecord, TokenPair};
 use crate::transparency;
@@ -81,6 +82,17 @@ pub struct SyncEntry {
     pub idle_segments: Vec<IdleSegmentPayload>,
     pub source: String,
     pub comment: Option<String>,
+}
+
+/// Receipt metadata attached to a capture upload (ADR-049).
+#[derive(Debug, Clone, Serialize)]
+pub struct CaptureReceiptUpload {
+    pub lease_id: String,
+    pub slot_index: i64,
+    pub client_capture_id: String,
+    pub ciphertext_sha256: String,
+    pub prev_hash: String,
+    pub receipt_signature: String,
 }
 
 /// One idle period in the payload shape shared by `/work/stop` and `/work/sync`.
@@ -656,6 +668,18 @@ impl ApiClient {
         Ok(())
     }
 
+    /// Issue or renew this device's server capture lease (ADR-049).
+    pub async fn issue_capture_lease(&self, device_id: &str) -> Result<CaptureLease, DeviceError> {
+        let value = self
+            .signed_post(
+                &format!("/monitor/devices/{device_id}/capture-leases"),
+                b"{}".to_vec(),
+            )
+            .await?;
+        serde_json::from_value(value)
+            .map_err(|error| DeviceError::Api(format!("unexpected capture lease: {error}")))
+    }
+
     /// Multipart upload of one decrypted frame; the server KMS-encrypts it.
     #[allow(clippy::too_many_arguments)]
     pub async fn upload_screenshot(
@@ -666,6 +690,7 @@ impl ApiClient {
         width: u32,
         height: u32,
         png: Vec<u8>,
+        receipt: Option<&CaptureReceiptUpload>,
     ) -> Result<(), DeviceError> {
         use reqwest::multipart::{Form, Part};
 
@@ -677,13 +702,22 @@ impl ApiClient {
             .file_name("capture.png")
             .mime_str("image/png")
             .map_err(|error| DeviceError::Api(error.to_string()))?;
-        let form = Form::new()
+        let mut form = Form::new()
             .text("session_id", session_id.to_string())
             .text("device_id", device_id.to_string())
             .text("captured_at", captured_at.to_string())
             .text("width", width.to_string())
-            .text("height", height.to_string())
-            .part("file", part);
+            .text("height", height.to_string());
+        if let Some(receipt) = receipt {
+            form = form
+                .text("lease_id", receipt.lease_id.clone())
+                .text("slot_index", receipt.slot_index.to_string())
+                .text("client_capture_id", receipt.client_capture_id.clone())
+                .text("ciphertext_sha256", receipt.ciphertext_sha256.clone())
+                .text("prev_hash", receipt.prev_hash.clone())
+                .text("receipt_signature", receipt.receipt_signature.clone());
+        }
+        let form = form.part("file", part);
 
         let response = self
             .http

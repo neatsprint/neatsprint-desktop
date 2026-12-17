@@ -18,7 +18,9 @@ use rand::{Rng, RngCore};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::capture_lease::CaptureLease;
 use crate::db::{DbError, LocalStore};
+use crate::device::DeviceIdentity;
 
 pub const CAPTURE_INTERVAL_MINUTES: (u32, u32) = (3, 7);
 const KEY_ENTRY: &str = "capture-key";
@@ -411,6 +413,73 @@ pub fn capture_once(
     Ok(results)
 }
 
+/// Capture one deterministic lease slot on the primary selected monitor and sign its receipt.
+///
+/// Only one frame owns a slot: the server enforces one receipt per slot. Manual captures keep
+/// using `capture_once` for every selected monitor and are marked `LEGACY_UNVERIFIED`.
+#[allow(clippy::too_many_arguments)]
+pub fn capture_slot(
+    store: &LocalStore,
+    source: &dyn ScreenSource,
+    ids: &[String],
+    session_id: Option<&str>,
+    lease: &CaptureLease,
+    slot_index: u32,
+    identity: &DeviceIdentity,
+) -> Result<Vec<CaptureResult>, CaptureError> {
+    let dir = captures_dir(store);
+    fs::create_dir_all(&dir)?;
+    let monitors = selected_monitors(source, ids)?;
+    let monitor = monitors
+        .iter()
+        .find(|monitor| monitor.primary)
+        .or_else(|| monitors.first())
+        .ok_or_else(|| CaptureError::Source("no selected monitor".to_string()))?;
+    let png = source.capture(monitor)?;
+    let blob = encrypt_frame(&png)?;
+    let captured_at = crate::capture_lease::canonical_captured_at(Utc::now());
+    let client_id = Uuid::now_v7().to_string();
+    let prev_hash = crate::capture_lease::chain_head(store, &lease.id)?;
+    let content_hash = crate::device::hex_sha256(&png);
+    let signed = identity.sign_capture_receipt(
+        lease,
+        slot_index,
+        &client_id,
+        &captured_at,
+        &content_hash,
+        &prev_hash,
+    );
+    let path = dir.join(format!("{client_id}.bin"));
+    fs::write(&path, &blob)?;
+    store.insert_leased_screenshot(
+        &client_id,
+        &captured_at,
+        &path.display().to_string(),
+        session_id,
+        &lease.id,
+        i64::from(slot_index),
+        &prev_hash,
+        &signed.signature,
+    )?;
+    crate::capture_lease::set_chain_head(store, &lease.id, &signed.receipt_hash)?;
+    store.set_sync_state(KEY_LAST_AT, &captured_at)?;
+    crate::transparency::log(
+        "capture.created",
+        serde_json::json!({
+            "id": client_id,
+            "monitor": monitor.name,
+            "bytes": blob.len(),
+            "lease_id": lease.id,
+            "slot_index": slot_index,
+        }),
+    );
+    Ok(vec![CaptureResult {
+        id: client_id,
+        monitor: monitor.name.clone(),
+        bytes: blob.len() as u64,
+    }])
+}
+
 pub fn status(store: &LocalStore) -> Result<CaptureStatus, CaptureError> {
     let settings = load_settings(store)?;
     let monitors = WindowsSource.monitors().unwrap_or_default();
@@ -493,7 +562,7 @@ pub fn mark_deleted(store: &LocalStore, id: &str, captured_at: &str) -> Result<(
     Ok(())
 }
 
-/// Background loop: captures while a timer runs, then schedules the next frame.
+/// Background loop: captures lease slots while a timer runs, then schedules legacy frames.
 pub fn spawn_worker() {
     std::thread::spawn(move || {
         let mut rng = rand::thread_rng();
@@ -504,27 +573,57 @@ pub fn spawn_worker() {
             let outcome = crate::db::with_store(|store| {
                 let settings =
                     load_settings(store).map_err(|error| DbError::Key(error.to_string()))?;
-                if !settings.enabled {
+                if !settings.enabled || !crate::device::session_is_open() {
                     return Ok(());
                 }
-                if !crate::device::session_is_open() {
-                    return Ok(());
-                }
-                if crate::remote::state(store).map_err(|error| DbError::Key(error.to_string()))?
-                    != crate::remote::DeviceState::Active
-                {
-                    return Ok(());
-                }
-                if crate::timer::state(store).map_err(|error| DbError::Key(error.to_string()))?
-                    != crate::timer::TimerState::Running
-                {
-                    return Ok(());
-                }
-                if crate::idle::idle_seconds() > crate::idle::threshold_seconds(store) {
+                let now = Utc::now();
+                let lease = crate::capture_lease::load_lease(store)?;
+                let remote_active = crate::remote::state(store)
+                    .map_err(|error| DbError::Key(error.to_string()))?
+                    == crate::remote::DeviceState::Active;
+                let timer_running = crate::timer::state(store)
+                    .map_err(|error| DbError::Key(error.to_string()))?
+                    == crate::timer::TimerState::Running;
+                let idle_ok = crate::idle::idle_seconds() <= crate::idle::threshold_seconds(store);
+                let can_capture = remote_active && timer_running && idle_ok;
+
+                if let Some(lease) = lease {
+                    if lease.status != "ACTIVE" || lease.expires_at <= now || !can_capture {
+                        // Paused, idle, sleep, lock and expired leases advance past due slots
+                        // without capturing late; those periods are ignored, not gaps (ADR-049).
+                        crate::capture_lease::advance_last_slot(store, &lease, now)?;
+                        return Ok(());
+                    }
+                    let last = crate::capture_lease::last_slot_index(store, &lease)?;
+                    let Some((slot_index, slot_time)) =
+                        crate::capture_lease::next_due_slot(&lease, last, now)
+                    else {
+                        return Ok(());
+                    };
+                    crate::capture_lease::mark_last_slot(store, &lease, slot_index)?;
+                    if (now - slot_time).num_seconds()
+                        > crate::capture_lease::SLOT_TOLERANCE_SECONDS
+                    {
+                        return Ok(());
+                    }
+                    let identity = DeviceIdentity::load_or_create()
+                        .map_err(|error| DbError::Key(error.to_string()))?;
+                    capture_slot(
+                        store,
+                        &WindowsSource,
+                        &settings.monitor_ids,
+                        monitor.as_deref(),
+                        &lease,
+                        slot_index,
+                        &identity,
+                    )
+                    .map_err(|error| DbError::Key(error.to_string()))?;
                     return Ok(());
                 }
 
-                let now = Utc::now();
+                if !can_capture {
+                    return Ok(());
+                }
                 let next_at = store
                     .sync_state(KEY_NEXT_AT)?
                     .and_then(|value| DateTime::parse_from_rfc3339(&value).ok())
@@ -662,5 +761,61 @@ mod tests {
         assert_eq!(removed_files, 0);
         assert!(!std::path::Path::new(&first_path).exists());
         assert_eq!(store.screenshot_rows().expect("rows").len(), captures - 1);
+    }
+
+    #[test]
+    fn leased_slot_capture_stores_receipt_metadata_and_chain_head() {
+        use crate::capture_lease::{self, CaptureLease, GENESIS_HASH};
+        use crate::device::DeviceIdentity;
+        use ed25519_dalek::SigningKey;
+
+        std::env::set_var("NEATSPRINT_CAPTURE_KEY_B64", key());
+        let (_dir, store) = store();
+        let now = chrono::Utc::now();
+        let lease = CaptureLease {
+            id: "11111111-1111-7111-8111-111111111111".to_string(),
+            tenant_id: "22222222-2222-7222-8222-222222222222".to_string(),
+            user_id: "33333333-3333-7333-8333-333333333333".to_string(),
+            device_id: "44444444-4444-7444-8444-444444444444".to_string(),
+            seed: "0123456789abcdef".repeat(4),
+            issued_at: now,
+            expires_at: now + ChronoDuration::hours(1),
+            min_interval_seconds: 180,
+            max_interval_seconds: 420,
+            max_slots: 20,
+            status: "ACTIVE".to_string(),
+        };
+        let identity =
+            DeviceIdentity::for_test(SigningKey::from_bytes(&[5u8; 32]), &lease.device_id);
+
+        let frames = super::capture_slot(
+            &store,
+            &MockSource,
+            &[],
+            Some("session-1"),
+            &lease,
+            0,
+            &identity,
+        )
+        .expect("leased capture");
+        assert_eq!(frames.len(), 1);
+        assert_ne!(
+            capture_lease::chain_head(&store, &lease.id).unwrap(),
+            GENESIS_HASH
+        );
+
+        let due = store
+            .due_screenshots("9999-12-31T23:59:59Z", 10)
+            .expect("due screenshots");
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].id, frames[0].id);
+        assert_eq!(due[0].lease_id.as_deref(), Some(lease.id.as_str()));
+        assert_eq!(due[0].slot_index, Some(0));
+        assert_eq!(due[0].prev_hash.as_deref(), Some(GENESIS_HASH));
+        assert!(due[0]
+            .receipt_signature
+            .as_deref()
+            .is_some_and(|value| !value.is_empty()));
+        assert!(uuid::Uuid::parse_str(&due[0].id).is_ok());
     }
 }

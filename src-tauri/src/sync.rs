@@ -110,6 +110,12 @@ pub async fn run_once(client: &ApiClient) -> SyncReport {
     let mut report = SyncReport::default();
 
     crate::live::retry_pending_stop(client).await;
+    if let Err(error) = crate::live::ensure_capture_lease(client).await {
+        crate::transparency::log(
+            "capture.lease",
+            serde_json::json!({ "ok": false, "error": error }),
+        );
+    }
     report.uploaded = crate::live::upload_pending(client).await;
     crate::live::maybe_heartbeat(client).await;
 

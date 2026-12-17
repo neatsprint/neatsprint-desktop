@@ -7,7 +7,7 @@
 use chrono::{Duration, Utc};
 use serde_json::json;
 
-use crate::api::{ApiClient, IdleSegmentPayload};
+use crate::api::{ApiClient, CaptureReceiptUpload, IdleSegmentPayload};
 use crate::db::{DbError, LocalStore};
 use crate::idle::IdleSegmentView;
 use crate::timer::TimerSnapshot;
@@ -136,6 +136,24 @@ async fn publish_start(item_id: Option<&str>) -> Result<(), String> {
         "session.start",
         json!({ "work_session": work, "monitor_session": monitor }),
     );
+    let _ = ensure_capture_lease(&client).await;
+    Ok(())
+}
+
+/// Fetch or renew this device's server capture lease and persist it in SQLCipher (ADR-049).
+pub async fn ensure_capture_lease(client: &ApiClient) -> Result<(), String> {
+    let Some(device) = crate::device::stored_device_id()
+        .map_err(|error| error.to_string())?
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(());
+    };
+    let lease = client
+        .issue_capture_lease(&device)
+        .await
+        .map_err(|error| error.to_string())?;
+    crate::db::with_store(|store| crate::capture_lease::save_lease(store, &lease))
+        .map_err(|error| error.to_string())?;
     Ok(())
 }
 
@@ -342,25 +360,25 @@ pub async fn upload_pending(client: &ApiClient) -> usize {
         .unwrap_or_default();
 
     let mut uploaded = 0;
-    for (id, captured_at, path, attempts, session_id) in rows {
+    for row in rows {
         // Captures taken before v2 rows may not carry a session; fall back to the
         // active one while the timer still runs.
-        let Some(monitor) = session_id.or_else(current_monitor_session) else {
+        let Some(monitor) = row.session_id.clone().or_else(current_monitor_session) else {
             continue;
         };
         let mark = |error: &str| {
-            let next = Utc::now() + crate::sync::backoff(attempts + 1);
+            let next = Utc::now() + crate::sync::backoff(row.attempts + 1);
             let _ = crate::db::with_store(|store| {
                 store.mark_screenshot_attempt(
-                    &id,
-                    attempts + 1,
+                    &row.id,
+                    row.attempts + 1,
                     Some(&next.to_rfc3339()),
                     Some(error),
                 )
             });
         };
 
-        let blob = match std::fs::read(&path) {
+        let blob = match std::fs::read(&row.blob_path) {
             Ok(blob) => blob,
             Err(error) => {
                 mark(&error.to_string());
@@ -378,14 +396,41 @@ pub async fn upload_pending(client: &ApiClient) -> usize {
             .map(|image| (image.width().max(1), image.height().max(1)))
             .unwrap_or((1, 1));
 
+        let receipt = match (
+            row.lease_id.as_ref(),
+            row.slot_index,
+            row.prev_hash.as_ref(),
+            row.receipt_signature.as_ref(),
+        ) {
+            (Some(lease_id), Some(slot_index), Some(prev_hash), Some(signature)) => {
+                Some(CaptureReceiptUpload {
+                    lease_id: lease_id.clone(),
+                    slot_index,
+                    client_capture_id: row.id.clone(),
+                    ciphertext_sha256: crate::device::hex_sha256(&png),
+                    prev_hash: prev_hash.clone(),
+                    receipt_signature: signature.clone(),
+                })
+            }
+            _ => None,
+        };
+
         match client
-            .upload_screenshot(&monitor, &device, &captured_at, width, height, png)
+            .upload_screenshot(
+                &monitor,
+                &device,
+                &row.captured_at,
+                width,
+                height,
+                png,
+                receipt.as_ref(),
+            )
             .await
         {
             Ok(()) => {
-                let _ = std::fs::remove_file(&path);
-                let _ = crate::db::with_store(|store| store.delete_screenshot_row(&id));
-                crate::transparency::log("capture.uploaded", json!({ "id": id }));
+                let _ = std::fs::remove_file(&row.blob_path);
+                let _ = crate::db::with_store(|store| store.delete_screenshot_row(&row.id));
+                crate::transparency::log("capture.uploaded", json!({ "id": row.id }));
                 uploaded += 1;
             }
             Err(error) => mark(&error.to_string()),

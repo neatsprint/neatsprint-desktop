@@ -132,8 +132,10 @@ pub async fn finish_sign_in(
     }
 
     let me = client.fetch_me().await?;
-    let _ =
-        crate::db::with_store(|store| store.set_sync_state(crate::db::ACCOUNT_EMAIL, &me.email));
+    let _ = crate::db::with_store(|store| {
+        store.set_sync_state(crate::db::ACCOUNT_EMAIL, &me.email)?;
+        crate::capture_lease::clear_lease_state(store)
+    });
     Ok(FinishedSignIn {
         device_id: record.id,
         email: me.email,
@@ -259,7 +261,8 @@ pub fn sign_out() -> Result<(), String> {
     device::clear_tokens().map_err(|error| error.to_string())?;
     crate::db::with_store(|store| {
         store.replace_tasks(&[])?;
-        store.set_sync_state(crate::db::ACCOUNT_EMAIL, "")
+        store.set_sync_state(crate::db::ACCOUNT_EMAIL, "")?;
+        crate::capture_lease::clear_lease_state(store)
     })
     .map_err(|error| error.to_string())?;
     Ok(())

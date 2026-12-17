@@ -6,6 +6,7 @@
 
 pub mod api;
 pub mod capture;
+pub mod capture_lease;
 mod commands;
 pub mod crash;
 pub mod db;
