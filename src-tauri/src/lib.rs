@@ -70,6 +70,7 @@ pub fn run() {
             commands::agent_status,
             commands::device_status,
             commands::connect,
+            commands::connect_mfa,
             device_link::device_link_start,
             device_link::device_link_open,
             device_link::device_link_poll,

@@ -4,7 +4,7 @@
 //! Run with the dev stack up:
 //!   cargo run --example device_probe -- owner@acme-labs.com 'NeatSprint!2026'
 
-use neatsprint_agent_lib::api::ApiClient;
+use neatsprint_agent_lib::api::{ApiClient, LoginOutcome};
 use neatsprint_agent_lib::device::{self, DeviceIdentity};
 
 #[tokio::main]
@@ -21,7 +21,23 @@ async fn main() {
     println!("local id: {}", identity.local_id);
     println!("public key: {}", identity.public_key_b64());
 
-    let unbound = client.login(&email, &password).await.expect("login");
+    let unbound = match client.login(&email, &password).await.expect("login") {
+        LoginOutcome::Tokens(tokens) => tokens,
+        LoginOutcome::MfaRequired { mfa_token } => {
+            let code = std::env::var("NEATSPRINT_MFA_CODE").ok();
+            let recovery = std::env::var("NEATSPRINT_RECOVERY_CODE").ok();
+            if code.is_none() && recovery.is_none() {
+                panic!(
+                    "Multi-factor is enabled for this account: set NEATSPRINT_MFA_CODE \
+                     or NEATSPRINT_RECOVERY_CODE and run again."
+                );
+            }
+            client
+                .complete_mfa(&mfa_token, code.as_deref(), recovery.as_deref())
+                .await
+                .expect("mfa challenge")
+        }
+    };
     let record = client
         .register_device(
             &unbound.access_token,
