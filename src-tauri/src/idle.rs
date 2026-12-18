@@ -254,7 +254,7 @@ fn note_from(marks: &[DateTime<Utc>]) -> Option<String> {
     }
 }
 
-fn clear(store: &LocalStore) -> Result<(), DbError> {
+pub(crate) fn clear(store: &LocalStore) -> Result<(), DbError> {
     store.set_sync_state(KEY_OPEN, "")?;
     store.set_sync_state(KEY_SEGMENTS, "")?;
     store.set_sync_state(KEY_LEGACY_SECONDS, "")?;
