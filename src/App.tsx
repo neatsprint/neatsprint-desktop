@@ -67,6 +67,7 @@ type TimerSnapshot = {
   idleSegments: { startedAt: string; idleSeconds: number }[];
   itemId: string | null;
   queuedWorklogs: number;
+  allowTimeWithoutSprint: boolean;
 };
 
 type CachedTask = {
@@ -187,6 +188,7 @@ function idleStart(startedAt: string): string {
 export default function App() {
   const [status, setStatus] = useState<AgentStatus | null>(null);
   const [device, setDevice] = useState<DeviceStatus | null>(null);
+  const signedIn = device?.signedIn ?? false;
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [mfaToken, setMfaToken] = useState<string | null>(null);
@@ -282,6 +284,13 @@ export default function App() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // Track, Capture and Sync require a signed-in account; a sign-out always returns to Account.
+  useEffect(() => {
+    if (!signedIn && (tab === "track" || tab === "capture" || tab === "sync")) {
+      setTab("account");
+    }
+  }, [signedIn, tab]);
 
   useEffect(() => {
     let active = true;
@@ -851,8 +860,48 @@ export default function App() {
 
   async function signOut() {
     await invoke("sign_out").catch((reason) => setError(String(reason)));
+    setTab("account");
+    setDevice((current) => (current ? { ...current, signedIn: false, email: null } : current));
+    setTasks([]);
+    setSelectedId(null);
+    setCaptures([]);
+    setCapture(null);
+    setPreviews({});
+    setSync(null);
+    setTransparency([]);
+    setTimer(null);
     setNotice("Signed out on this device.");
     await load();
+  }
+
+  function requestDiscardWorklogs() {
+    setConfirmAction({
+      title: "Discard queued time entries?",
+      body: "This permanently deletes every unsynced time entry stored on this device. It cannot be undone.",
+      label: "Discard entries",
+      run: () => void discardWorklogs(),
+    });
+  }
+
+  async function discardWorklogs() {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const removed = await invoke<number>("discard_pending_worklogs");
+      setStore(await invoke<DbStatus>("db_status"));
+      setSync(await invoke<SyncStatus>("sync_status"));
+      setTimer(await invoke<TimerSnapshot>("timer_status"));
+      setNotice(
+        removed === 1
+          ? "1 queued time entry discarded."
+          : `${removed} queued time entries discarded.`,
+      );
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function hideToTray() {
@@ -863,11 +912,13 @@ export default function App() {
     }
   }
 
-  const signedIn = device?.signedIn ?? false;
   const selected = tasks.find((task) => task.id === selectedId) ?? null;
   const trackedTask = timer?.itemId
     ? (tasks.find((task) => task.id === timer.itemId) ?? null)
     : null;
+  const needsSprint = timer ? !timer.allowTimeWithoutSprint : false;
+  const canStartTimer = !needsSprint || (selected?.sprintId ?? null) !== null;
+  const canResumeTimer = !needsSprint || (trackedTask?.sprintId ?? null) !== null;
   const taskTerm = taskQuery.trim().toLowerCase();
   const filteredTasks = taskTerm
     ? tasks.filter((task) => `${task.key} ${task.title}`.toLowerCase().includes(taskTerm))
@@ -946,18 +997,23 @@ export default function App() {
         </div>
 
         <nav className="tabs" role="tablist" aria-label="Sections">
-          {TABS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              role="tab"
-              aria-selected={tab === item.id}
-              className={`tab${tab === item.id ? " active" : ""}`}
-              onClick={() => setTab(item.id)}
-            >
-              {item.label}
-            </button>
-          ))}
+          {TABS.map((item) => {
+            const protectedTab = item.id === "track" || item.id === "capture" || item.id === "sync";
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === item.id}
+                className={`tab${tab === item.id ? " active" : ""}`}
+                onClick={() => setTab(item.id)}
+                disabled={protectedTab && !signedIn}
+                title={protectedTab && !signedIn ? "Sign in to use this tab." : undefined}
+              >
+                {item.label}
+              </button>
+            );
+          })}
         </nav>
       </div>
 
@@ -1158,7 +1214,11 @@ export default function App() {
           )}
         </section>
 
-        <section className="card" aria-labelledby="tasks-heading" hidden={tab !== "track"}>
+        <section
+          className="card"
+          aria-labelledby="tasks-heading"
+          hidden={tab !== "track" || !signedIn}
+        >
           <div className="card-head">
             <h2 id="tasks-heading">My tasks</h2>
             <button type="button" onClick={() => void refreshTasks()} disabled={busy}>
@@ -1217,7 +1277,11 @@ export default function App() {
           )}
         </section>
 
-        <section className="card" aria-labelledby="timer-heading" hidden={tab !== "track"}>
+        <section
+          className="card"
+          aria-labelledby="timer-heading"
+          hidden={tab !== "track" || !signedIn}
+        >
           <h2 id="timer-heading">Timer</h2>
           {timer ? (
             <>
@@ -1238,7 +1302,7 @@ export default function App() {
                     type="button"
                     className="primary"
                     onClick={requestStart}
-                    disabled={busy || !signedIn || deviceState !== "active"}
+                    disabled={busy || !signedIn || deviceState !== "active" || !canStartTimer}
                   >
                     Start timer
                   </button>
@@ -1252,7 +1316,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => void timerAction("resume")}
-                    disabled={busy || !signedIn}
+                    disabled={busy || !signedIn || !canResumeTimer}
                   >
                     Resume
                   </button>
@@ -1266,6 +1330,18 @@ export default function App() {
               {!signedIn ? (
                 <p className="muted">Sign in from the Account tab to track work.</p>
               ) : null}
+              {timer.state === "idle" && !canStartTimer ? (
+                <p className="muted">
+                  Choose a task in a sprint to log time. Ask an admin if you need to log time
+                  without a sprint.
+                </p>
+              ) : null}
+              {timer.state === "paused" && !canResumeTimer ? (
+                <p className="muted">
+                  This paused timer has no task in a sprint. Stop it and discard the queued entry on
+                  the Sync tab, or ask an admin to allow logging time without a sprint.
+                </p>
+              ) : null}
               {timer.queuedWorklogs > 0 ? (
                 <p className="muted">
                   {timer.queuedWorklogs} entr{timer.queuedWorklogs === 1 ? "y" : "ies"} waiting to
@@ -1278,7 +1354,11 @@ export default function App() {
           )}
         </section>
 
-        <section className="card" aria-labelledby="today-heading" hidden={tab !== "track"}>
+        <section
+          className="card"
+          aria-labelledby="today-heading"
+          hidden={tab !== "track" || !signedIn}
+        >
           <h2 id="today-heading">Today on this device</h2>
           <dl className="facts">
             <div>
@@ -1301,7 +1381,11 @@ export default function App() {
           <p className="muted">Synced history lives in the web timesheet.</p>
         </section>
 
-        <section className="card" aria-labelledby="capture-heading" hidden={tab !== "capture"}>
+        <section
+          className="card"
+          aria-labelledby="capture-heading"
+          hidden={tab !== "capture" || !signedIn}
+        >
           <div className="card-head">
             <h2 id="capture-heading">Screenshots</h2>
             <button type="button" onClick={() => void toggleCapture()} disabled={busy}>
@@ -1357,7 +1441,11 @@ export default function App() {
           )}
         </section>
 
-        <section className="card" aria-labelledby="review-heading" hidden={tab !== "capture"}>
+        <section
+          className="card"
+          aria-labelledby="review-heading"
+          hidden={tab !== "capture" || !signedIn}
+        >
           <div className="card-head">
             <h2 id="review-heading">Review pending screenshots</h2>
             <div className="card-head-actions">
@@ -1411,12 +1499,28 @@ export default function App() {
           </p>
         </section>
 
-        <section className="card" aria-labelledby="sync-heading" hidden={tab !== "sync"}>
+        <section
+          className="card"
+          aria-labelledby="sync-heading"
+          hidden={tab !== "sync" || !signedIn}
+        >
           <div className="card-head">
             <h2 id="sync-heading">Sync</h2>
-            <button type="button" onClick={() => void syncNow()} disabled={busy}>
-              {busy ? "Syncing…" : "Sync now"}
-            </button>
+            <div className="card-head-actions">
+              {sync && sync.pendingWorklogs > 0 ? (
+                <button
+                  type="button"
+                  onClick={requestDiscardWorklogs}
+                  disabled={busy}
+                  title="Permanently discard the queued time entries on this device."
+                >
+                  Discard queued
+                </button>
+              ) : null}
+              <button type="button" onClick={() => void syncNow()} disabled={busy}>
+                {busy ? "Syncing…" : "Sync now"}
+              </button>
+            </div>
           </div>
           {sync ? (
             <>
@@ -1455,7 +1559,11 @@ export default function App() {
           </p>
         </section>
 
-        <section className="card" aria-labelledby="transparency-heading" hidden={tab !== "sync"}>
+        <section
+          className="card"
+          aria-labelledby="transparency-heading"
+          hidden={tab !== "sync" || !signedIn}
+        >
           <div className="card-head">
             <h2 id="transparency-heading">Transparency log</h2>
             <button type="button" onClick={() => void refreshTransparency()} disabled={busy}>

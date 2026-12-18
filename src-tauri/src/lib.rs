@@ -89,6 +89,7 @@ pub fn run() {
             commands::sync_policy,
             commands::sync_status,
             commands::sync_now,
+            commands::discard_pending_worklogs,
             commands::transparency_tail,
             commands::transparency_path,
             commands::device_state,

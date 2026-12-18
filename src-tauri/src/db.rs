@@ -30,6 +30,14 @@ pub const SCHEMA_VERSION: i64 = 6;
 
 /// Sync-state key holding the signed-in account's email, shown in the agent UI.
 pub const ACCOUNT_EMAIL: &str = "account.email";
+/// Sync-state key holding the signed-in account's user id.
+pub const ACCOUNT_ID: &str = "account.user_id";
+/// Last account that used this device; survives sign-out so the same person keeps their queue
+/// while a different sign-in wipes the previous person's local data.
+pub const OWNER_ID: &str = "local.owner_id";
+pub const OWNER_EMAIL: &str = "local.owner_email";
+/// Cached tenant time policy: whether a timer may start without a task/sprint.
+pub const KEY_ALLOW_WITHOUT_SPRINT: &str = "policy.allow_time_without_sprint";
 
 /// One queued capture with its optional capture-lease receipt metadata.
 #[derive(Debug, Clone)]
@@ -433,6 +441,15 @@ impl LocalStore {
             .transpose()?)
     }
 
+    /// Whether the tenant allows logging time without a task/sprint (Core default: true).
+    pub fn allow_time_without_sprint(&self) -> bool {
+        self.sync_state(KEY_ALLOW_WITHOUT_SPRINT)
+            .ok()
+            .flatten()
+            .map(|value| value != "false")
+            .unwrap_or(true)
+    }
+
     /// Queue a stopped timer as a pending worklog for the sync worker.
     #[allow(clippy::too_many_arguments)]
     pub fn enqueue_worklog(
@@ -546,6 +563,12 @@ impl LocalStore {
             [client_id],
         )?;
         Ok(())
+    }
+
+    /// Permanently discard every queued worklog (used when an entry cannot be synced and the
+    /// person chooses to clear it).
+    pub fn clear_pending_worklogs(&self) -> Result<usize, DbError> {
+        Ok(self.conn.execute("DELETE FROM pending_worklogs", [])?)
     }
 
     pub fn pending_worklogs(&self) -> Result<i64, DbError> {

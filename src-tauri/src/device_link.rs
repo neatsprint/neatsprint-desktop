@@ -125,21 +125,42 @@ pub async fn finish_sign_in(
     let bound = client.bind_session(&tokens.access_token, identity).await?;
     device::store_tokens(&bound)?;
 
-    // Account switch: never show the previous user's assignments while the new pull runs.
-    let _ = crate::db::with_store(|store| store.replace_tasks(&[]));
+    // Account switch: never expose or sync the previous person's local queue/captures when
+    // another account signs in. The same account keeps its queued worklogs and screenshots.
+    let me = client.fetch_me().await?;
+    crate::db::with_store(|store| apply_account(store, &me))
+        .map_err(|error| DeviceError::Api(error.to_string()))?;
     if let Ok(tasks) = client.fetch_my_tasks().await {
         let _ = crate::db::with_store(|store| store.replace_tasks(&tasks));
     }
-
-    let me = client.fetch_me().await?;
-    let _ = crate::db::with_store(|store| {
-        store.set_sync_state(crate::db::ACCOUNT_EMAIL, &me.email)?;
-        crate::capture_lease::clear_lease_state(store)
-    });
     Ok(FinishedSignIn {
         device_id: record.id,
         email: me.email,
     })
+}
+
+/// Record the signed-in account. Wipes prior local user data when a different account signs in.
+fn apply_account(
+    store: &crate::db::LocalStore,
+    me: &crate::api::Me,
+) -> Result<(), crate::db::DbError> {
+    let owner_id = store.sync_state(crate::db::OWNER_ID)?;
+    let owner_email = store.sync_state(crate::db::OWNER_EMAIL)?;
+    let had_owner = owner_id.is_some() || owner_email.is_some();
+    let same_owner = if let Some(owner_id) = owner_id.as_deref() {
+        owner_id == me.id
+    } else {
+        owner_email.as_deref() == Some(me.email.as_str())
+    };
+    if had_owner && !same_owner {
+        crate::remote::wipe_local(store)
+            .map_err(|error| crate::db::DbError::Key(error.to_string()))?;
+    }
+    store.set_sync_state(crate::db::OWNER_ID, &me.id)?;
+    store.set_sync_state(crate::db::OWNER_EMAIL, &me.email)?;
+    store.set_sync_state(crate::db::ACCOUNT_ID, &me.id)?;
+    store.set_sync_state(crate::db::ACCOUNT_EMAIL, &me.email)?;
+    crate::capture_lease::clear_lease_state(store)
 }
 
 fn clear_pending() {
@@ -260,8 +281,35 @@ pub fn sign_out() -> Result<(), String> {
     clear_pending();
     device::clear_tokens().map_err(|error| error.to_string())?;
     crate::db::with_store(|store| {
+        // Remember the last owner across sign-out so the same account keeps its hidden queue
+        // while a different account triggers a wipe at sign-in.
+        if store
+            .sync_state(crate::db::OWNER_EMAIL)?
+            .filter(|value| !value.is_empty())
+            .is_none()
+        {
+            if let Some(email) = store
+                .sync_state(crate::db::ACCOUNT_EMAIL)?
+                .filter(|value| !value.is_empty())
+            {
+                store.set_sync_state(crate::db::OWNER_EMAIL, &email)?;
+            }
+        }
+        if store
+            .sync_state(crate::db::OWNER_ID)?
+            .filter(|value| !value.is_empty())
+            .is_none()
+        {
+            if let Some(id) = store
+                .sync_state(crate::db::ACCOUNT_ID)?
+                .filter(|value| !value.is_empty())
+            {
+                store.set_sync_state(crate::db::OWNER_ID, &id)?;
+            }
+        }
         store.replace_tasks(&[])?;
         store.set_sync_state(crate::db::ACCOUNT_EMAIL, "")?;
+        store.set_sync_state(crate::db::ACCOUNT_ID, "")?;
         crate::capture_lease::clear_lease_state(store)
     })
     .map_err(|error| error.to_string())?;
@@ -315,5 +363,51 @@ mod tests {
     #[test]
     fn platform_is_reported() {
         assert!(["WINDOWS", "MACOS", "LINUX"].contains(&platform()));
+    }
+
+    #[test]
+    fn same_account_keeps_its_hidden_queue_and_another_account_wipes_it() {
+        use crate::api::Me;
+        use crate::db::LocalStore;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = LocalStore::open_with(dir.path(), &[41u8; 32]).expect("open store");
+        store
+            .enqueue_worklog(
+                "c1",
+                None,
+                None,
+                "2026-12-18T09:00:00Z",
+                "2026-12-18T09:01:00Z",
+                60,
+                None,
+            )
+            .expect("queue");
+        let owner = Me {
+            id: "user-a".to_string(),
+            email: "a@example.com".to_string(),
+            full_name: "A".to_string(),
+            tenant_id: "tenant".to_string(),
+        };
+        apply_account(&store, &owner).expect("first owner");
+        assert_eq!(store.pending_worklogs().expect("queue"), 1);
+        apply_account(&store, &owner).expect("same owner again");
+        assert_eq!(store.pending_worklogs().expect("queue"), 1);
+
+        let other = Me {
+            id: "user-b".to_string(),
+            email: "b@example.com".to_string(),
+            full_name: "B".to_string(),
+            tenant_id: "tenant".to_string(),
+        };
+        apply_account(&store, &other).expect("other account");
+        assert_eq!(store.pending_worklogs().expect("queue"), 0);
+        assert_eq!(
+            store
+                .sync_state(crate::db::OWNER_ID)
+                .expect("owner id")
+                .as_deref(),
+            Some("user-b")
+        );
     }
 }
