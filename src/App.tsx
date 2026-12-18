@@ -1582,7 +1582,11 @@ export default function App() {
           </p>
         </section>
 
-        <section className="card" aria-labelledby="diagnostics-heading" hidden={tab !== "about"}>
+        <section
+          className="card"
+          aria-labelledby="diagnostics-heading"
+          hidden={tab !== "about" || !signedIn}
+        >
           <div className="card-head">
             <h2 id="diagnostics-heading">Diagnostics</h2>
             <div className="card-head-actions">
@@ -1606,7 +1610,11 @@ export default function App() {
           </p>
         </section>
 
-        <section className="card" aria-labelledby="crash-heading" hidden={tab !== "about"}>
+        <section
+          className="card"
+          aria-labelledby="crash-heading"
+          hidden={tab !== "about" || !signedIn}
+        >
           <h2 id="crash-heading">Crash reporting</h2>
           {telemetry ? (
             <>
@@ -1685,7 +1693,11 @@ export default function App() {
           ) : null}
         </section>
 
-        <section className="card" aria-labelledby="db-heading" hidden={tab !== "about"}>
+        <section
+          className="card"
+          aria-labelledby="db-heading"
+          hidden={tab !== "about" || !signedIn}
+        >
           <h2 id="db-heading">Local database</h2>
           {store ? (
             <>
@@ -1717,6 +1729,13 @@ export default function App() {
           ) : (
             <p className="muted">Opening the encrypted store…</p>
           )}
+        </section>
+
+        <section className="card" hidden={tab !== "about" || signedIn}>
+          <h2>Support tools</h2>
+          <p className="muted">
+            Sign in to view diagnostics, manage crash reporting and see local database details.
+          </p>
         </section>
 
         <section className="card" hidden={tab !== "about"}>

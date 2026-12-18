@@ -39,10 +39,14 @@ pub fn agent_status(app: tauri::AppHandle) -> AgentStatus {
         version: app.package_info().version.to_string(),
         api_base,
         signed_in: device::signed_in(),
-        timer_state: db::with_store(timer::state)
-            .unwrap_or_default()
-            .as_str()
-            .to_string(),
+        timer_state: if device::signed_in() {
+            db::with_store(timer::state)
+                .unwrap_or_default()
+                .as_str()
+                .to_string()
+        } else {
+            "idle".to_string()
+        },
     }
 }
 
@@ -343,6 +347,9 @@ pub fn transparency_tail(limit: Option<usize>) -> Vec<String> {
 
 #[tauri::command]
 pub fn transparency_path() -> String {
+    if !device::signed_in() {
+        return String::new();
+    }
     crate::transparency::log_path().display().to_string()
 }
 
@@ -363,11 +370,15 @@ pub async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub fn telemetry_status() -> crate::crash::TelemetryStatus {
+    if !device::signed_in() {
+        return crate::crash::hidden_status();
+    }
     crate::crash::status()
 }
 
 #[tauri::command]
 pub fn set_crash_opt_in(enabled: bool) -> Result<(), String> {
+    require_signed_in()?;
     let mut config = crate::crash::load_config();
     config.opt_in = enabled;
     crate::crash::save_config(&config).map_err(|error| error.to_string())
@@ -375,6 +386,7 @@ pub fn set_crash_opt_in(enabled: bool) -> Result<(), String> {
 
 #[tauri::command]
 pub fn set_sentry_dsn(dsn: Option<String>) -> Result<(), String> {
+    require_signed_in()?;
     let mut config = crate::crash::load_config();
     config.dsn = dsn.filter(|value| !value.trim().is_empty());
     crate::crash::save_config(&config).map_err(|error| error.to_string())
@@ -382,16 +394,21 @@ pub fn set_sentry_dsn(dsn: Option<String>) -> Result<(), String> {
 
 #[tauri::command]
 pub fn send_test_crash_report() -> Result<crate::crash::CrashReport, String> {
+    require_signed_in()?;
     crate::crash::write_test_report()
 }
 
 #[tauri::command]
 pub fn diagnostics() -> Result<crate::diagnostics::Diagnostics, String> {
+    require_signed_in()?;
     db::with_store(crate::diagnostics::collect).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 pub fn diagnostics_text() -> Result<String, String> {
+    if !device::signed_in() {
+        return Ok(String::new());
+    }
     let diagnostics =
         db::with_store(crate::diagnostics::collect).map_err(|error| error.to_string())?;
     Ok(crate::diagnostics::render(&diagnostics))
@@ -416,6 +433,9 @@ pub async fn sync_now() -> Result<crate::sync::SyncReport, String> {
 /// Encrypted local store: path, schema version, counts and encryption check.
 #[tauri::command]
 pub fn db_status() -> Result<crate::db::StoreStatus, String> {
+    if !device::signed_in() {
+        return Ok(crate::db::LocalStore::hidden_status());
+    }
     crate::db::LocalStore::open()
         .and_then(|store| store.status())
         .map_err(|error| error.to_string())
