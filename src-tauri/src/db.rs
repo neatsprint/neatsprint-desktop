@@ -918,6 +918,19 @@ impl LocalStore {
         Ok(())
     }
 
+    pub fn hidden_status() -> StoreStatus {
+        StoreStatus {
+            path: String::new(),
+            schema_version: SCHEMA_VERSION,
+            tasks: 0,
+            pending_worklogs: 0,
+            pending_worklog_seconds: 0,
+            pending_screenshots: 0,
+            bytes: 0,
+            encrypted: true,
+        }
+    }
+
     pub fn status(&self) -> Result<StoreStatus, DbError> {
         let count = |table: &str| -> Result<i64, DbError> {
             Ok(self

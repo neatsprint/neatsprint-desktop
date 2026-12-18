@@ -94,6 +94,15 @@ pub fn status() -> TelemetryStatus {
     }
 }
 
+pub fn hidden_status() -> TelemetryStatus {
+    TelemetryStatus {
+        opt_in: false,
+        dsn_configured: false,
+        crash_log: String::new(),
+        last_crash_at: None,
+    }
+}
+
 /// Remove emails, usernames in paths and token-like strings.
 pub fn scrub(text: &str) -> String {
     static EMAIL: OnceLock<Regex> = OnceLock::new();
