@@ -16,6 +16,12 @@ type DeviceStatus = {
   email: string | null;
 };
 
+type ConnectResult = {
+  status: "SIGNED_IN" | "MFA_REQUIRED";
+  device: DeviceStatus | null;
+  mfaToken: string | null;
+};
+
 type DeviceLinkSession = {
   linkId: string;
   userCode: string;
@@ -183,6 +189,9 @@ export default function App() {
   const [device, setDevice] = useState<DeviceStatus | null>(null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [mfaToken, setMfaToken] = useState<string | null>(null);
+  const [mfaCode, setMfaCode] = useState("");
+  const [useRecovery, setUseRecovery] = useState(false);
   const [busy, setBusy] = useState(false);
   const [link, setLink] = useState<DeviceLinkSession | null>(null);
   const [linking, setLinking] = useState(false);
@@ -680,22 +689,76 @@ export default function App() {
     }
   }
 
+  async function finishPasswordSignIn(bound: DeviceStatus) {
+    setDevice(bound);
+    setPassword("");
+    setMfaToken(null);
+    setMfaCode("");
+    setUseRecovery(false);
+    setNotice("This device is registered and signed in.");
+    await load();
+  }
+
   async function connect(event: React.FormEvent) {
     event.preventDefault();
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const bound = await invoke<DeviceStatus>("connect", { email, password });
-      setDevice(bound);
-      setPassword("");
-      setNotice("This device is registered and signed in.");
-      await load();
+      const result = await invoke<ConnectResult>("connect", { email, password });
+      if (result.status === "MFA_REQUIRED" && result.mfaToken) {
+        setPassword("");
+        setMfaToken(result.mfaToken);
+        setMfaCode("");
+        setUseRecovery(false);
+        return;
+      }
+      if (!result.device) {
+        throw new Error("The server returned no device status.");
+      }
+      await finishPasswordSignIn(result.device);
     } catch (reason) {
       setError(String(reason));
     } finally {
       setBusy(false);
     }
+  }
+
+  async function verifyMfa(event: React.FormEvent) {
+    event.preventDefault();
+    if (!mfaToken) return;
+    const code = mfaCode.trim();
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const bound = await invoke<DeviceStatus>("connect_mfa", {
+        mfaToken,
+        code: useRecovery ? null : code,
+        recoveryCode: useRecovery ? code : null,
+      });
+      await finishPasswordSignIn(bound);
+    } catch (reason) {
+      const message = String(reason);
+      if (message.includes("mfa_token_expired")) {
+        setMfaToken(null);
+        setMfaCode("");
+        setUseRecovery(false);
+        setError("Your sign-in expired. Start again.");
+      } else {
+        setError(message);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function cancelMfa() {
+    if (busy) return;
+    setMfaToken(null);
+    setMfaCode("");
+    setUseRecovery(false);
+    setError(null);
   }
 
   async function startBrowserSignIn() {
@@ -985,6 +1048,51 @@ export default function App() {
               </p>
               {linking ? <p className="muted">Waiting for approval…</p> : null}
             </div>
+          ) : mfaToken ? (
+            <form onSubmit={(event) => void verifyMfa(event)} className="stack">
+              <div className="stack">
+                <p className="muted">Two-factor authentication</p>
+                <h2>Confirm it&apos;s you</h2>
+                <p className="muted">
+                  {useRecovery
+                    ? "Enter one of the recovery codes you saved when you set up multi-factor."
+                    : "Enter the 6-digit code from your authenticator app."}
+                </p>
+              </div>
+              <label>
+                <span>{useRecovery ? "Recovery code" : "Authentication code"}</span>
+                <input
+                  type="text"
+                  inputMode={useRecovery ? "text" : "numeric"}
+                  autoComplete="one-time-code"
+                  autoFocus
+                  maxLength={useRecovery ? 16 : 8}
+                  value={mfaCode}
+                  onChange={(event) => setMfaCode(event.target.value)}
+                  required
+                />
+              </label>
+              <button type="submit" className="primary" disabled={busy}>
+                {busy ? "Verifying." : "Verify"}
+              </button>
+              <div className="row">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUseRecovery((current) => !current);
+                    setMfaCode("");
+                    setError(null);
+                  }}
+                  disabled={busy}
+                >
+                  {useRecovery ? "Use an authenticator code" : "Use a recovery code"}
+                </button>
+                <button type="button" onClick={cancelMfa} disabled={busy}>
+                  Back to sign in
+                </button>
+              </div>
+              <p className="muted">Lost your device? Contact your workspace administrator.</p>
+            </form>
           ) : (
             <div className="stack">
               <p className="muted">

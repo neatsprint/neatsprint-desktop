@@ -2,9 +2,10 @@
 
 use serde::Serialize;
 
-use crate::api::ApiClient;
+use crate::api::{ApiClient, LoginOutcome};
 use crate::db;
 use crate::device::{self, DeviceError, DeviceIdentity, DeviceStatus};
+use crate::device_link::FinishedSignIn;
 use crate::timer::{self, TimerSnapshot};
 
 #[derive(Debug, Serialize)]
@@ -84,21 +85,79 @@ pub fn device_status() -> Result<DeviceStatus, String> {
     })
 }
 
-/// Sign in, register this device and swap the session for a device-bound one.
-#[tauri::command]
-pub async fn connect(email: String, password: String) -> Result<DeviceStatus, String> {
-    let client = ApiClient::from_env();
-    let mut identity = DeviceIdentity::load_or_create().map_err(message)?;
-    let unbound = client.login(&email, &password).await.map_err(message)?;
-    let finished = crate::device_link::finish_sign_in(unbound, &mut identity)
-        .await
-        .map_err(message)?;
-    Ok(DeviceStatus {
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectResult {
+    pub status: String,
+    pub device: Option<DeviceStatus>,
+    pub mfa_token: Option<String>,
+}
+
+fn status_from(finished: FinishedSignIn, identity: &DeviceIdentity) -> DeviceStatus {
+    DeviceStatus {
         device_id: finished.device_id,
         public_key: identity.public_key_b64(),
         signed_in: true,
         email: Some(finished.email),
-    })
+    }
+}
+
+/// Sign in, register this device and swap the session for a device-bound one.
+///
+/// Returns `MFA_REQUIRED` with the short-lived challenge token when the account has TOTP
+/// enabled; the caller then invokes `connect_mfa` with the code.
+#[tauri::command]
+pub async fn connect(email: String, password: String) -> Result<ConnectResult, String> {
+    let client = ApiClient::from_env();
+    let mut identity = DeviceIdentity::load_or_create().map_err(message)?;
+    match client.login(&email, &password).await.map_err(message)? {
+        LoginOutcome::Tokens(unbound) => {
+            let finished = crate::device_link::finish_sign_in(unbound, &mut identity)
+                .await
+                .map_err(message)?;
+            Ok(ConnectResult {
+                status: "SIGNED_IN".to_string(),
+                device: Some(status_from(finished, &identity)),
+                mfa_token: None,
+            })
+        }
+        LoginOutcome::MfaRequired { mfa_token } => Ok(ConnectResult {
+            status: "MFA_REQUIRED".to_string(),
+            device: None,
+            mfa_token: Some(mfa_token),
+        }),
+    }
+}
+
+/// Complete a password sign-in challenge with a TOTP or recovery code.
+#[tauri::command]
+pub async fn connect_mfa(
+    mfa_token: String,
+    code: Option<String>,
+    recovery_code: Option<String>,
+) -> Result<DeviceStatus, String> {
+    let code = code
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let recovery_code = recovery_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if code.is_none() && recovery_code.is_none() {
+        return Err("Enter an authentication code or a recovery code.".to_string());
+    }
+
+    let client = ApiClient::from_env();
+    let mut identity = DeviceIdentity::load_or_create().map_err(message)?;
+    let unbound = client
+        .complete_mfa(&mfa_token, code, recovery_code)
+        .await
+        .map_err(message)?;
+    let finished = crate::device_link::finish_sign_in(unbound, &mut identity)
+        .await
+        .map_err(message)?;
+    Ok(status_from(finished, &identity))
 }
 
 /// Prove signed requests work: fetches the device list through the gateway.

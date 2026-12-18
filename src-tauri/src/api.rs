@@ -33,6 +33,59 @@ struct LoginBody<'a> {
 }
 
 #[derive(Debug, Serialize)]
+struct MfaLoginBody<'a> {
+    mfa_token: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery_code: Option<&'a str>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LoginResponse {
+    #[serde(default)]
+    access_token: Option<String>,
+    #[serde(default)]
+    refresh_token: Option<String>,
+    #[serde(default)]
+    mfa_required: bool,
+    #[serde(default)]
+    mfa_token: Option<String>,
+}
+
+/// `/auth/login` returns either tokens or an MFA challenge when the account has TOTP.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoginOutcome {
+    Tokens(TokenPair),
+    MfaRequired { mfa_token: String },
+}
+
+fn login_outcome(data: LoginResponse) -> Result<LoginOutcome, DeviceError> {
+    if data.mfa_required {
+        let mfa_token = data.mfa_token.ok_or_else(|| {
+            DeviceError::Api("unexpected response: missing mfa_token".to_string())
+        })?;
+        return Ok(LoginOutcome::MfaRequired { mfa_token });
+    }
+    match (data.access_token, data.refresh_token) {
+        (Some(access_token), Some(refresh_token)) => Ok(LoginOutcome::Tokens(TokenPair {
+            access_token,
+            refresh_token,
+        })),
+        _ => Err(DeviceError::Api(
+            "unexpected response: missing access_token".to_string(),
+        )),
+    }
+}
+
+#[cfg(test)]
+fn parse_login_body(body: &str) -> Result<LoginOutcome, DeviceError> {
+    let parsed: Envelope<LoginResponse> = serde_json::from_str(body)
+        .map_err(|error| DeviceError::Api(format!("unexpected response: {error}")))?;
+    login_outcome(parsed.data)
+}
+
+#[derive(Debug, Serialize)]
 struct RegisterBody<'a> {
     name: &'a str,
     platform: &'a str,
@@ -175,15 +228,44 @@ impl ApiClient {
         Ok(parsed.data)
     }
 
-    pub async fn login(&self, email: &str, password: &str) -> Result<TokenPair, DeviceError> {
+    pub async fn login(&self, email: &str, password: &str) -> Result<LoginOutcome, DeviceError> {
         let response = self
             .http
             .post(self.url("/auth/login"))
             .json(&LoginBody { email, password })
             .send()
             .await?;
+        let outcome = self
+            .succeed::<LoginResponse>(response)
+            .await
+            .and_then(login_outcome);
+        let mfa_required = matches!(&outcome, Ok(LoginOutcome::MfaRequired { .. }));
+        transparency::log(
+            "auth.login",
+            json!({ "ok": outcome.is_ok(), "mfa_required": mfa_required }),
+        );
+        outcome
+    }
+
+    /// Complete a password sign-in challenge with a TOTP or recovery code.
+    pub async fn complete_mfa(
+        &self,
+        mfa_token: &str,
+        code: Option<&str>,
+        recovery_code: Option<&str>,
+    ) -> Result<TokenPair, DeviceError> {
+        let response = self
+            .http
+            .post(self.url("/auth/login/mfa"))
+            .json(&MfaLoginBody {
+                mfa_token,
+                code,
+                recovery_code,
+            })
+            .send()
+            .await?;
         let tokens: Result<TokenPair, DeviceError> = self.succeed(response).await;
-        transparency::log("auth.login", json!({ "ok": tokens.is_ok() }));
+        transparency::log("auth.login_mfa", json!({ "ok": tokens.is_ok() }));
         tokens
     }
 
@@ -765,5 +847,76 @@ impl ApiClient {
             .await?;
         self.succeed::<serde_json::Value>(response).await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_returns_tokens_when_mfa_is_not_enrolled() {
+        let body = r#"{"data":{"access_token":"access","refresh_token":"refresh"}}"#;
+        assert_eq!(
+            parse_login_body(body).unwrap(),
+            LoginOutcome::Tokens(TokenPair {
+                access_token: "access".to_string(),
+                refresh_token: "refresh".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn login_returns_mfa_challenge_instead_of_tokens() {
+        let body =
+            r#"{"data":{"mfa_required":true,"mfa_token":"challenge-token","expires_in":300}}"#;
+        assert_eq!(
+            parse_login_body(body).unwrap(),
+            LoginOutcome::MfaRequired {
+                mfa_token: "challenge-token".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn login_rejects_a_challenge_without_a_token() {
+        let body = r#"{"data":{"mfa_required":true}}"#;
+        assert!(parse_login_body(body)
+            .unwrap_err()
+            .to_string()
+            .contains("missing mfa_token"));
+    }
+
+    #[test]
+    fn login_rejects_a_response_without_tokens_or_a_challenge() {
+        let body = r#"{"data":{"access_token":"access"}}"#;
+        assert!(parse_login_body(body)
+            .unwrap_err()
+            .to_string()
+            .contains("missing access_token"));
+    }
+
+    #[test]
+    fn mfa_body_omits_the_unused_verifier() {
+        let totp = serde_json::to_value(MfaLoginBody {
+            mfa_token: "challenge-token",
+            code: Some("123456"),
+            recovery_code: None,
+        })
+        .unwrap();
+        assert_eq!(
+            totp,
+            json!({ "mfa_token": "challenge-token", "code": "123456" })
+        );
+        let recovery = serde_json::to_value(MfaLoginBody {
+            mfa_token: "challenge-token",
+            code: None,
+            recovery_code: Some("AAAA-BBBB"),
+        })
+        .unwrap();
+        assert_eq!(
+            recovery,
+            json!({ "mfa_token": "challenge-token", "recovery_code": "AAAA-BBBB" })
+        );
     }
 }
