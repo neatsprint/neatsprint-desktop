@@ -569,6 +569,17 @@ pub fn mark_deleted(store: &LocalStore, id: &str, captured_at: &str) -> Result<(
     Ok(())
 }
 
+/// Captures need a live monitoring session so the server can accept the upload; a timer
+/// started offline (or rejected by `/work/start`) must not leave orphaned frames locally.
+fn capture_allowed(
+    has_monitor: bool,
+    remote_active: bool,
+    timer_running: bool,
+    idle_ok: bool,
+) -> bool {
+    has_monitor && remote_active && timer_running && idle_ok
+}
+
 /// Background loop: captures lease slots while a timer runs, then schedules legacy frames.
 pub fn spawn_worker() {
     std::thread::spawn(move || {
@@ -592,7 +603,8 @@ pub fn spawn_worker() {
                     .map_err(|error| DbError::Key(error.to_string()))?
                     == crate::timer::TimerState::Running;
                 let idle_ok = crate::idle::idle_seconds() <= crate::idle::threshold_seconds(store);
-                let can_capture = remote_active && timer_running && idle_ok;
+                let can_capture =
+                    capture_allowed(monitor.is_some(), remote_active, timer_running, idle_ok);
 
                 if let Some(lease) = lease {
                     if lease.status != "ACTIVE" || lease.expires_at <= now || !can_capture {
@@ -768,6 +780,15 @@ mod tests {
         assert_eq!(removed_files, 0);
         assert!(!std::path::Path::new(&first_path).exists());
         assert_eq!(store.screenshot_rows().expect("rows").len(), captures - 1);
+    }
+
+    #[test]
+    fn captures_require_a_monitoring_session() {
+        assert!(!super::capture_allowed(false, true, true, true));
+        assert!(super::capture_allowed(true, true, true, true));
+        assert!(!super::capture_allowed(true, true, true, false));
+        assert!(!super::capture_allowed(true, false, true, true));
+        assert!(!super::capture_allowed(true, true, false, true));
     }
 
     #[test]

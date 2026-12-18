@@ -256,6 +256,18 @@ fn resume_at(store: &LocalStore, now: DateTime<Utc>) -> Result<TimerSnapshot, Db
     Ok(snapshot(&state, store, now))
 }
 
+/// Abandon a just-started timer without queueing a worklog.
+pub fn cancel(store: &LocalStore) -> Result<TimerSnapshot, DbError> {
+    let now = Utc::now();
+    let mut state = load(store)?;
+    if state.state != TimerState::Idle {
+        state = Persisted::default();
+        save(store, &state)?;
+        crate::idle::clear(store)?;
+    }
+    Ok(snapshot(&state, store, now))
+}
+
 pub fn stop(store: &LocalStore, comment: Option<&str>) -> Result<TimerSnapshot, DbError> {
     stop_at(store, Utc::now(), comment)
 }
@@ -306,7 +318,7 @@ fn stop_at(
 mod tests {
     use chrono::{Duration, TimeZone, Utc};
 
-    use super::{is_idle, pause_at, resume_at, snapshot_at, start_at, stop_at, TimerState};
+    use super::{cancel, is_idle, pause_at, resume_at, snapshot_at, start_at, stop_at, TimerState};
     use crate::db::LocalStore;
 
     const SECRET: [u8; 32] = [9u8; 32];
@@ -414,5 +426,15 @@ mod tests {
         let stopped = stop_at(&store, at(12, 0, 0), None).expect("stop");
         assert_eq!(stopped.state, TimerState::Idle);
         assert_eq!(stopped.queued_worklogs, 0);
+    }
+
+    #[test]
+    fn cancelling_a_rejected_start_queues_nothing() {
+        let (_dir, store) = store();
+        start_at(&store, None, at(12, 0, 0)).expect("start");
+        let cancelled = cancel(&store).expect("cancel");
+        assert_eq!(cancelled.state, TimerState::Idle);
+        assert_eq!(cancelled.queued_worklogs, 0);
+        assert!(is_idle(&store).expect("idle"));
     }
 }

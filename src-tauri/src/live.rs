@@ -27,6 +27,34 @@ fn get(store: &LocalStore, key: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+const TERMINAL_START_ERRORS: &[&str] = &[
+    "sprint_required",
+    "invalid_item",
+    "invalid_sprint",
+    "agent_upgrade_required",
+    "permission_denied",
+    "device_inactive",
+    "Timer already running.",
+];
+
+fn terminal_start_error(error: &str) -> bool {
+    TERMINAL_START_ERRORS
+        .iter()
+        .any(|code| error.contains(code))
+}
+
+fn start_error_message(error: &str) -> String {
+    if error.contains("sprint_required") {
+        "Choose a task in a sprint to log time, or ask an admin to allow logging time without a sprint."
+            .to_string()
+    } else {
+        error
+            .strip_prefix("the server rejected the request: ")
+            .unwrap_or(error)
+            .to_string()
+    }
+}
+
 pub async fn start_timer(item_id: Option<&str>) -> Result<TimerSnapshot, String> {
     if !crate::device::signed_in() {
         return Err("Sign in to track work.".to_string());
@@ -42,6 +70,13 @@ pub async fn start_timer(item_id: Option<&str>) -> Result<TimerSnapshot, String>
     }
     let live = publish_start(snapshot.item_id.as_deref()).await;
     if let Err(error) = &live {
+        if terminal_start_error(error) {
+            // The server explicitly rejected this start; a local-only timer would queue a
+            // worklog and captures that can never sync. Roll it back and tell the person.
+            let _ = crate::db::with_store(crate::timer::cancel);
+            crate::transparency::log("session.start_rejected", json!({ "error": error }));
+            return Err(start_error_message(error));
+        }
         tracing::warn!(%error, "live session unavailable; using the local queue");
     }
     // Only try the status change when the server session opened, so an offline start does not
@@ -424,12 +459,13 @@ pub async fn upload_pending(client: &ApiClient) -> usize {
 
     let mut uploaded = 0;
     for row in rows {
-        // Captures taken before v2 rows may not carry a session; fall back to the
-        // active one while the timer still runs.
-        let Some(monitor) = row.session_id.clone().or_else(current_monitor_session) else {
-            continue;
-        };
         let mark = |error: &str| {
+            if row.attempts == 0 {
+                crate::transparency::log(
+                    "capture.upload_error",
+                    json!({ "id": row.id, "error": error }),
+                );
+            }
             let next = Utc::now() + crate::sync::backoff(row.attempts + 1);
             let _ = crate::db::with_store(|store| {
                 store.mark_screenshot_attempt(
@@ -439,6 +475,12 @@ pub async fn upload_pending(client: &ApiClient) -> usize {
                     Some(error),
                 )
             });
+        };
+        // Captures taken before v2 rows may not carry a session; fall back to the
+        // active one while the timer still runs.
+        let Some(monitor) = row.session_id.clone().or_else(current_monitor_session) else {
+            mark("no monitoring session is open for this capture");
+            continue;
         };
 
         let blob = match std::fs::read(&row.blob_path) {
@@ -541,7 +583,26 @@ pub async fn maybe_heartbeat(client: &ApiClient) {
 
 #[cfg(test)]
 mod tests {
-    use super::should_mark_in_progress;
+    use super::{should_mark_in_progress, start_error_message, terminal_start_error};
+
+    #[test]
+    fn terminal_start_errors_roll_back_the_local_timer() {
+        assert!(terminal_start_error(
+            "the server rejected the request: sprint_required: Choose a sprint to log time."
+        ));
+        assert!(terminal_start_error(
+            "the server rejected the request: agent_upgrade_required: Update the agent."
+        ));
+        assert!(!terminal_start_error("network error: connection refused"));
+    }
+
+    #[test]
+    fn sprint_required_error_tells_the_person_what_to_do() {
+        let message = start_error_message(
+            "the server rejected the request: sprint_required: Choose a sprint to log time.",
+        );
+        assert!(message.contains("Choose a task in a sprint"));
+    }
 
     #[test]
     fn starting_reopens_review_and_done_tasks_as_in_progress() {
