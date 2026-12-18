@@ -116,6 +116,12 @@ pub struct DeviceLinkStart {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct TimePolicy {
+    pub allow_time_without_sprint: bool,
+    pub idle_threshold_minutes: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct Me {
     pub id: String,
     pub email: String,
@@ -490,19 +496,21 @@ impl ApiClient {
         Ok(policy.privacy_window_hours)
     }
 
-    /// The tenant's idle threshold (ADR-022), defaulting to five minutes.
-    pub async fn fetch_idle_threshold(&self) -> Result<i64, DeviceError> {
-        #[derive(Deserialize)]
-        struct Policy {
-            #[serde(default = "default_idle_threshold")]
-            idle_threshold_minutes: i64,
-        }
-        fn default_idle_threshold() -> i64 {
-            5
-        }
-        let policy: Policy = serde_json::from_value(self.signed_get("/work/policy").await?)
-            .map_err(|error| DeviceError::Api(format!("unexpected time policy: {error}")))?;
-        Ok(policy.idle_threshold_minutes.clamp(1, 60))
+    /// The time policy needed before starting a timer: idle threshold and whether a task/sprint
+    /// is optional.
+    pub async fn fetch_time_policy(&self) -> Result<TimePolicy, DeviceError> {
+        let value = self.signed_get("/work/policy").await?;
+        Ok(TimePolicy {
+            allow_time_without_sprint: value
+                .get("allow_time_without_sprint")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true),
+            idle_threshold_minutes: value
+                .get("idle_threshold_minutes")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(5)
+                .clamp(1, 60),
+        })
     }
 
     /// Every task assigned to the signed-in user, across projects.

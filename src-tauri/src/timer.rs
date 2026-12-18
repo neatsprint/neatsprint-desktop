@@ -64,6 +64,7 @@ pub struct TimerSnapshot {
     pub queued_worklogs: i64,
     pub client_id: Option<String>,
     pub stopped_seconds: Option<i64>,
+    pub allow_time_without_sprint: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -154,6 +155,24 @@ fn snapshot(state: &Persisted, store: &LocalStore, now: DateTime<Utc>) -> TimerS
         queued_worklogs: store.pending_worklogs().unwrap_or(0),
         client_id: None,
         stopped_seconds: None,
+        allow_time_without_sprint: store.allow_time_without_sprint(),
+    }
+}
+
+/// Safe snapshot returned while signed out so no previous session's timer is exposed.
+pub fn hidden() -> TimerSnapshot {
+    TimerSnapshot {
+        state: TimerState::Idle,
+        elapsed_seconds: 0,
+        idle_seconds: 0,
+        idle_logged_seconds: 0,
+        idle_note: None,
+        idle_segments: Vec::new(),
+        item_id: None,
+        queued_worklogs: 0,
+        client_id: None,
+        stopped_seconds: None,
+        allow_time_without_sprint: false,
     }
 }
 

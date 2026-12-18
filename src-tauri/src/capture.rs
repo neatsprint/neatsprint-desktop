@@ -487,6 +487,18 @@ pub fn capture_slot(
     }])
 }
 
+pub fn hidden_status() -> CaptureStatus {
+    CaptureStatus {
+        enabled: false,
+        min_seconds: CAPTURE_INTERVAL_MINUTES.0 as u64 * 60,
+        max_seconds: CAPTURE_INTERVAL_MINUTES.1 as u64 * 60,
+        last_capture_at: None,
+        pending: 0,
+        monitored: 0,
+        monitors: Vec::new(),
+    }
+}
+
 pub fn status(store: &LocalStore) -> Result<CaptureStatus, CaptureError> {
     let settings = load_settings(store)?;
     let monitors = WindowsSource.monitors().unwrap_or_default();

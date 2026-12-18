@@ -54,6 +54,17 @@ fn settle_error(store: &LocalStore, error: Option<&str>) -> Result<(), DbError> 
     store.set_sync_state(KEY_LAST_ERROR, error.unwrap_or_default())
 }
 
+pub fn hidden_status() -> SyncStatus {
+    SyncStatus {
+        pending_worklogs: 0,
+        pending_screenshots: 0,
+        tasks: 0,
+        last_push_at: None,
+        last_pull_at: None,
+        last_error: None,
+    }
+}
+
 pub fn status(store: &LocalStore) -> Result<SyncStatus, DbError> {
     Ok(SyncStatus {
         pending_worklogs: store.pending_worklogs()?,

@@ -21,6 +21,14 @@ fn message(error: DeviceError) -> String {
     error.to_string()
 }
 
+fn require_signed_in() -> Result<(), String> {
+    if device::signed_in() {
+        Ok(())
+    } else {
+        Err("Sign in to use this feature.".to_string())
+    }
+}
+
 /// Snapshot of the agent for the status screen.
 #[tauri::command]
 pub fn agent_status(app: tauri::AppHandle) -> AgentStatus {
@@ -40,6 +48,9 @@ pub fn agent_status(app: tauri::AppHandle) -> AgentStatus {
 
 #[tauri::command]
 pub fn timer_status() -> Result<TimerSnapshot, String> {
+    if !device::signed_in() {
+        return Ok(crate::timer::hidden());
+    }
     db::with_store(crate::timer::snapshot_now).map_err(|error| error.to_string())
 }
 
@@ -50,22 +61,26 @@ pub async fn timer_start(item_id: Option<String>) -> Result<TimerSnapshot, Strin
 
 #[tauri::command]
 pub async fn timer_pause() -> Result<TimerSnapshot, String> {
+    require_signed_in()?;
     crate::live::pause_timer().await
 }
 
 #[tauri::command]
 pub async fn timer_resume() -> Result<TimerSnapshot, String> {
+    require_signed_in()?;
     crate::live::resume_timer().await
 }
 
 #[tauri::command]
 pub async fn timer_stop(comment: Option<String>) -> Result<TimerSnapshot, String> {
+    require_signed_in()?;
     crate::live::stop_timer(comment.as_deref()).await
 }
 
 /// Move a task to another status (used by the stop dialog's next-status option).
 #[tauri::command]
 pub async fn task_transition(item_id: String, status: String) -> Result<String, String> {
+    require_signed_in()?;
     crate::live::transition_task(&item_id, &status).await
 }
 
@@ -163,6 +178,7 @@ pub async fn connect_mfa(
 /// Prove signed requests work: fetches the device list through the gateway.
 #[tauri::command]
 pub async fn signed_probe() -> Result<usize, String> {
+    require_signed_in()?;
     let client = ApiClient::from_env();
     let value = client
         .signed_get("/monitor/devices")
@@ -174,6 +190,7 @@ pub async fn signed_probe() -> Result<usize, String> {
 /// Pull the signed-in user's tasks and cache them in SQLCipher.
 #[tauri::command]
 pub async fn sync_tasks() -> Result<usize, String> {
+    require_signed_in()?;
     let client = ApiClient::from_env();
     let tasks = client.fetch_my_tasks().await.map_err(message)?;
     let count = tasks.len();
@@ -184,11 +201,17 @@ pub async fn sync_tasks() -> Result<usize, String> {
 /// Cached tasks for the quick switch, ordered by status.
 #[tauri::command]
 pub fn cached_tasks() -> Result<Vec<crate::db::CachedTask>, String> {
+    if !device::signed_in() {
+        return Ok(Vec::new());
+    }
     db::with_store(|store| store.tasks()).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 pub fn capture_status() -> Result<crate::capture::CaptureStatus, String> {
+    if !device::signed_in() {
+        return Ok(crate::capture::hidden_status());
+    }
     db::with_store(|store| {
         crate::capture::status(store).map_err(|error| crate::db::DbError::Key(error.to_string()))
     })
@@ -197,6 +220,7 @@ pub fn capture_status() -> Result<crate::capture::CaptureStatus, String> {
 
 #[tauri::command]
 pub fn capture_now() -> Result<Vec<crate::capture::CaptureResult>, String> {
+    require_signed_in()?;
     let monitor = crate::live::current_monitor_session();
     if monitor.is_none() {
         return Err("Start a timer to capture screenshots.".to_string());
@@ -210,6 +234,7 @@ pub fn capture_now() -> Result<Vec<crate::capture::CaptureResult>, String> {
 
 #[tauri::command]
 pub fn capture_cleanup() -> Result<(usize, usize), String> {
+    require_signed_in()?;
     db::with_store(|store| {
         crate::capture::cleanup(store).map_err(|error| crate::db::DbError::Key(error.to_string()))
     })
@@ -218,6 +243,7 @@ pub fn capture_cleanup() -> Result<(usize, usize), String> {
 
 #[tauri::command]
 pub fn capture_set_enabled(enabled: bool) -> Result<crate::capture::CaptureStatus, String> {
+    require_signed_in()?;
     db::with_store(|store| {
         let mut settings = crate::capture::load_settings(store)
             .map_err(|error| crate::db::DbError::Key(error.to_string()))?;
@@ -231,6 +257,9 @@ pub fn capture_set_enabled(enabled: bool) -> Result<crate::capture::CaptureStatu
 
 #[tauri::command]
 pub fn captures_list() -> Result<Vec<crate::review::CaptureItem>, String> {
+    if !device::signed_in() {
+        return Ok(Vec::new());
+    }
     db::with_store(|store| {
         crate::review::list(store, chrono::Utc::now())
             .map_err(|error| crate::db::DbError::Key(error.to_string()))
@@ -240,6 +269,7 @@ pub fn captures_list() -> Result<Vec<crate::review::CaptureItem>, String> {
 
 #[tauri::command]
 pub fn capture_preview(id: String) -> Result<String, String> {
+    require_signed_in()?;
     db::with_store(|store| {
         crate::review::preview(store, &id)
             .map_err(|error| crate::db::DbError::Key(error.to_string()))
@@ -249,6 +279,7 @@ pub fn capture_preview(id: String) -> Result<String, String> {
 
 #[tauri::command]
 pub fn capture_delete(id: String) -> Result<usize, String> {
+    require_signed_in()?;
     db::with_store(|store| {
         crate::review::delete(store, &id)
             .map_err(|error| crate::db::DbError::Key(error.to_string()))
@@ -256,17 +287,29 @@ pub fn capture_delete(id: String) -> Result<usize, String> {
     .map_err(|error| error.to_string())
 }
 
-/// Pull the server privacy window so the countdown matches.
+/// Pull the server privacy window and time policy so the agent matches the tenant.
 #[tauri::command]
 pub async fn sync_policy() -> Result<u64, String> {
+    require_signed_in()?;
     let client = ApiClient::from_env();
     let hours = client.fetch_privacy_window().await.map_err(message)?;
-    let idle = client
-        .fetch_idle_threshold()
-        .await
-        .unwrap_or(crate::idle::DEFAULT_THRESHOLD_MINUTES);
-    db::with_store(|store| store.set_sync_state(crate::idle::KEY_THRESHOLD, &idle.to_string()))
+    if let Ok(policy) = client.fetch_time_policy().await {
+        db::with_store(|store| {
+            store.set_sync_state(
+                crate::idle::KEY_THRESHOLD,
+                &policy.idle_threshold_minutes.to_string(),
+            )?;
+            store.set_sync_state(
+                crate::db::KEY_ALLOW_WITHOUT_SPRINT,
+                if policy.allow_time_without_sprint {
+                    "true"
+                } else {
+                    "false"
+                },
+            )
+        })
         .map_err(|error| error.to_string())?;
+    }
     db::with_store(|store| {
         crate::review::set_window_hours(store, hours)
             .map_err(|error| crate::db::DbError::Key(error.to_string()))
@@ -277,12 +320,24 @@ pub async fn sync_policy() -> Result<u64, String> {
 
 #[tauri::command]
 pub fn sync_status() -> Result<crate::sync::SyncStatus, String> {
+    if !device::signed_in() {
+        return Ok(crate::sync::hidden_status());
+    }
     db::with_store(crate::sync::status).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn discard_pending_worklogs() -> Result<usize, String> {
+    require_signed_in()?;
+    db::with_store(|store| store.clear_pending_worklogs()).map_err(|error| error.to_string())
 }
 
 /// Every event sent to the server, read straight from the local file.
 #[tauri::command]
 pub fn transparency_tail(limit: Option<usize>) -> Vec<String> {
+    if !device::signed_in() {
+        return Vec::new();
+    }
     crate::transparency::tail(limit.unwrap_or(20))
 }
 
@@ -345,6 +400,7 @@ pub fn diagnostics_text() -> Result<String, String> {
 /// Poll and apply remote commands immediately.
 #[tauri::command]
 pub async fn poll_commands() -> Result<usize, String> {
+    require_signed_in()?;
     let client = ApiClient::from_env();
     crate::remote::poll(&client).await
 }
@@ -352,6 +408,7 @@ pub async fn poll_commands() -> Result<usize, String> {
 /// Push queued worklogs and refresh tasks now.
 #[tauri::command]
 pub async fn sync_now() -> Result<crate::sync::SyncReport, String> {
+    require_signed_in()?;
     let client = ApiClient::from_env();
     Ok(crate::sync::run_once(&client).await)
 }

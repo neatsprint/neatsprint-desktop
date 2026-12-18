@@ -55,10 +55,42 @@ fn start_error_message(error: &str) -> String {
     }
 }
 
+/// Local policy gate before a timer starts. Returns an outer error for store failures and an
+/// inner error for the policy rejection.
+fn start_allowed(
+    store: &crate::db::LocalStore,
+    item_id: Option<&str>,
+) -> Result<Result<(), String>, crate::db::DbError> {
+    if store.allow_time_without_sprint() {
+        return Ok(Ok(()));
+    }
+    match item_id {
+        None => Ok(Err(
+            "Choose a task in a sprint to log time, or ask an admin to allow logging time without a sprint."
+                .to_string(),
+        )),
+        Some(id) => {
+            let task = store.tasks()?.into_iter().find(|task| task.id == id);
+            match task {
+                Some(task) if task.sprint_id.is_some() => Ok(Ok(())),
+                Some(_) => Ok(Err(
+                    "Choose a task in a sprint to log time, or pick another task.".to_string(),
+                )),
+                // Unknown cached task: let the server validate the item/sprint.
+                None => Ok(Ok(())),
+            }
+        }
+    }
+}
+
 pub async fn start_timer(item_id: Option<&str>) -> Result<TimerSnapshot, String> {
     if !crate::device::signed_in() {
         return Err("Sign in to track work.".to_string());
     }
+    // Respect the tenant policy before starting: when a sprint/task is required, an empty
+    // selection can never sync, so refuse the start locally as well as on the server.
+    crate::db::with_store(|store| start_allowed(store, item_id))
+        .map_err(|error| error.to_string())??;
     let was_idle =
         crate::db::with_store(crate::timer::is_idle).map_err(|error| error.to_string())?;
     let snapshot = crate::db::with_store(|store| crate::timer::start(store, item_id))
@@ -206,6 +238,12 @@ pub async fn resume_timer() -> Result<TimerSnapshot, String> {
     if !crate::device::signed_in() {
         return Err("Sign in to track work.".to_string());
     }
+    let item_id = crate::db::with_store(|store| {
+        crate::timer::snapshot_now(store).map(|snapshot| snapshot.item_id)
+    })
+    .map_err(|error| error.to_string())?;
+    crate::db::with_store(|store| start_allowed(store, item_id.as_deref()))
+        .map_err(|error| error.to_string())??;
     let snapshot = crate::db::with_store(crate::timer::resume).map_err(|e| e.to_string())?;
     if has_session() {
         let _ = ApiClient::from_env().resume_work().await;
@@ -594,6 +632,37 @@ mod tests {
             "the server rejected the request: agent_upgrade_required: Update the agent."
         ));
         assert!(!terminal_start_error("network error: connection refused"));
+    }
+
+    #[test]
+    fn sprint_policy_blocks_starting_without_a_task_or_sprint() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = crate::db::LocalStore::open_with(dir.path(), &[19u8; 32]).expect("store");
+        store
+            .set_sync_state(crate::db::KEY_ALLOW_WITHOUT_SPRINT, "false")
+            .expect("policy");
+        assert!(super::start_allowed(&store, None).expect("store").is_err());
+        let task = |sprint_id: Option<&str>| crate::db::CachedTask {
+            id: "task-1".to_string(),
+            project_id: "project-1".to_string(),
+            sprint_id: sprint_id.map(str::to_string),
+            key: "AUTH-1".to_string(),
+            title: "One".to_string(),
+            status: "TODO".to_string(),
+            updated_at: "2026-12-18T09:00:00Z".to_string(),
+        };
+        store.upsert_task(&task(None)).expect("task");
+        assert!(super::start_allowed(&store, Some("task-1"))
+            .expect("store")
+            .is_err());
+        store.upsert_task(&task(Some("sprint-1"))).expect("task");
+        assert!(super::start_allowed(&store, Some("task-1"))
+            .expect("store")
+            .is_ok());
+        store
+            .set_sync_state(crate::db::KEY_ALLOW_WITHOUT_SPRINT, "true")
+            .expect("policy");
+        assert!(super::start_allowed(&store, None).expect("store").is_ok());
     }
 
     #[test]

@@ -62,7 +62,7 @@ pub fn wipe_local(store: &LocalStore) -> Result<(), crate::capture::CaptureError
         let _ = fs::remove_dir_all(&captures);
     }
     store.clear_local_data()?;
-    let log = crate::transparency::log_path();
+    let log = store.directory().join("transparency.log");
     let _ = fs::remove_file(&log);
     let _ = fs::remove_file(log.with_extension("log.1"));
     Ok(())
