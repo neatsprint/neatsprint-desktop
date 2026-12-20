@@ -414,6 +414,12 @@ pub fn diagnostics_text() -> Result<String, String> {
     Ok(crate::diagnostics::render(&diagnostics))
 }
 
+#[tauri::command]
+pub fn integrity_status() -> Result<crate::integrity::IntegrityReport, String> {
+    require_signed_in()?;
+    Ok(crate::integrity::current_report())
+}
+
 /// Poll and apply remote commands immediately.
 #[tauri::command]
 pub async fn poll_commands() -> Result<usize, String> {

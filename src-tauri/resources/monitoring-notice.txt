@@ -1,0 +1,5 @@
+NeatSprint monitors screenshots only while your timer is running.
+You can review and delete captures inside the privacy window in My screenshots, and see every
+capture, deletion, expected-slot gap and monitoring session in your own Transparency log.
+Managed devices are approved by a workspace administrator; NeatSprint cannot prevent a local
+administrator from modifying the agent on a machine they control.

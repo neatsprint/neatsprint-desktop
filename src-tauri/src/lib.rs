@@ -14,6 +14,7 @@ pub mod device;
 pub mod device_link;
 pub mod diagnostics;
 mod idle;
+pub mod integrity;
 pub mod live;
 pub mod paused_indicator;
 pub mod remote;
@@ -62,6 +63,9 @@ pub fn run() {
             sync::spawn_worker();
             tray::install(app.handle())?;
             tray::hide_on_close(app.handle());
+            let integrity_handle = app.handle().clone();
+            integrity::run_check(&integrity_handle);
+            integrity::spawn_watchdog(integrity_handle);
             paused_indicator::spawn(app.handle().clone());
             idle::spawn_watcher();
             Ok(())
@@ -96,6 +100,7 @@ pub fn run() {
             commands::poll_commands,
             commands::diagnostics,
             commands::diagnostics_text,
+            commands::integrity_status,
             commands::telemetry_status,
             commands::set_crash_opt_in,
             commands::set_sentry_dsn,
