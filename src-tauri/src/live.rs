@@ -32,6 +32,7 @@ const TERMINAL_START_ERRORS: &[&str] = &[
     "invalid_item",
     "invalid_sprint",
     "agent_upgrade_required",
+    "managed_device_required",
     "permission_denied",
     "device_inactive",
     "Timer already running.",
@@ -630,6 +631,9 @@ mod tests {
         ));
         assert!(terminal_start_error(
             "the server rejected the request: agent_upgrade_required: Update the agent."
+        ));
+        assert!(terminal_start_error(
+            "the server rejected the request: managed_device_required: Ask an admin."
         ));
         assert!(!terminal_start_error("network error: connection refused"));
     }
