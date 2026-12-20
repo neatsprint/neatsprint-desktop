@@ -91,7 +91,17 @@ npx tauri build
   `TAURI_SIGNING_PRIVATE_KEY` (or `..._PATH`) and `..._PASSWORD` are set.
 - **Dev code-signing**: `./scripts/dev-sign.ps1 -File <artifact>` creates a self-signed
   `CN=NeatSprint Dev` certificate in `Cert:\CurrentUser\My`, exports the PFX to `keys/`, and signs
-  the artifact with `signtool`. Production certificates and notarisation are provided by the owner.
+  the artifact with `signtool`. **Production code signing is deferred** by owner decision ADR-051
+  (2026-12-20): Windows Authenticode and macOS Developer ID/notarisation are not yet configured
+  and unsigned/development artifacts are for testing only, not official signed releases.
+- **Signed resource manifest and watchdog**: `build.rs` hashes the files under
+  `src-tauri/resources/` into a manifest. Set CI secret `INTEGRITY_SIGNING_KEY` (base64 32-byte
+  Ed25519 seed) to sign it; the matching public key is embedded and the agent verifies the
+  signature and resource hashes at startup and every five minutes in an in-process watchdog.
+  Without the secret the build is a development build and reports `UNSIGNED_DEV`. This is
+  best-effort defense-in-depth only: a local administrator can patch the binary or resources and
+  bypass it, so it is not a tamper-proof control. The result is exposed to signed-in diagnostics
+  via the `integrity_status` command.
 - **macOS**: `.github/workflows/macos.yml` performs an unsigned debug build on `macos-latest`.
 - **Update endpoint**: `tauri.conf.json` points at a local static server
   (`http://localhost:8080/updates/...`); point it at the release host when the update server exists.
