@@ -188,8 +188,7 @@ pub struct RemoteCommand {
 
 impl ApiClient {
     pub fn from_env() -> Self {
-        let base = std::env::var("NEATSPRINT_API_BASE")
-            .unwrap_or_else(|_| "http://localhost:8000/api/v1".to_string());
+        let base = crate::config::resolve_api_base();
         let (origin, prefix) = match base.split_once("/api/") {
             Some((origin, rest)) => (origin.to_string(), format!("/api/{rest}")),
             None => (
