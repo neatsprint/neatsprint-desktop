@@ -8,6 +8,7 @@ pub mod api;
 pub mod capture;
 pub mod capture_lease;
 mod commands;
+pub mod config;
 pub mod crash;
 pub mod db;
 pub mod device;

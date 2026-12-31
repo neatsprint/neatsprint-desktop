@@ -76,6 +76,31 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9222"
 - Local state: `%APPDATA%\NeatSprint\agent.db` (SQLCipher) and the `com.neatsprint.agent`
   credentials; the guide covers sign-out vs full reset.
 
+## Runtime configuration
+
+- **Release builds** default to the production TaskApp origin and ignore environment overrides:
+  - `api_base`: `https://tasksapp.neatsprint.com/api/v1`
+  - `web_base`: `https://tasksapp.neatsprint.com`
+- **Debug/test builds** (including `npm run tauri dev`) honor `NEATSPRINT_API_BASE` and
+  `NEATSPRINT_WEB_BASE` environment variables; without them the API defaults to
+  `http://localhost:8000/api/v1` and no web base restriction is applied.
+- **Optional administrator/installer override** (machine-level, HTTPS only): write
+  `%ProgramData%\NeatSprint\agent.json` on Windows
+  (`/Library/Application Support/NeatSprint/agent.json` on macOS, `/etc/neatsprint/agent.json`
+  on Linux) from an elevated installer or IT tooling:
+
+  ```json
+  {
+    "api_base": "https://tasksapp.neatsprint.com/api/v1",
+    "web_base": "https://tasksapp.neatsprint.com"
+  }
+  ```
+
+  `web_base` is derived from the `api_base` origin when omitted. Non-HTTPS, malformed or
+  credential-bearing URLs are ignored and the compiled default is used. Release builds use this
+  file (restart the app to apply changes); debug builds prefer environment overrides over it.
+  Normal end users never need to set environment variables.
+
 ## Installers, signing and updates
 
 ```powershell

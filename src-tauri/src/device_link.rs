@@ -71,9 +71,7 @@ fn code_challenge(verifier: &str) -> String {
 }
 
 fn web_base() -> Option<String> {
-    std::env::var("NEATSPRINT_WEB_BASE")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
+    crate::config::resolve_web_base()
 }
 
 fn loopback_url(lower: &str) -> bool {

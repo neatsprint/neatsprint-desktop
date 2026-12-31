@@ -32,8 +32,7 @@ fn require_signed_in() -> Result<(), String> {
 /// Snapshot of the agent for the status screen.
 #[tauri::command]
 pub fn agent_status(app: tauri::AppHandle) -> AgentStatus {
-    let api_base = std::env::var("NEATSPRINT_API_BASE")
-        .unwrap_or_else(|_| "http://localhost:8000/api/v1".to_string());
+    let api_base = crate::config::resolve_api_base();
 
     AgentStatus {
         version: app.package_info().version.to_string(),
